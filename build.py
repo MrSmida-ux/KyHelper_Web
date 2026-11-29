@@ -30,6 +30,7 @@ DIST = ROOT / "release"
 WORK = ROOT / "build"
 NAME = "KyHelper_Web"
 VENV_PY = ROOT / ".venv-build" / "Scripts" / "python.exe"
+ICON = ROOT / "web" / "favicon.ico"          # exe 图标 = 面板图标
 
 # 打进包里的资源：exe 里读取，首次运行时再复制到可写目录
 DATA = [
@@ -101,6 +102,9 @@ def build(py: Path) -> Path:
         "--noconfirm", "--clean",
         "--console",                      # 保留控制台：出问题能看到报错，关掉窗口即退出
         "--name", NAME,
+        # 图标跟面板用同一个（web/favicon.ico，含 16~256 多尺寸），
+        # 不然 exe 上是 PyInstaller 默认图标，跟部署版对不上
+        "--icon", str(ICON),
         "--distpath", str(DIST),
         "--workpath", str(WORK),
         "--specpath", str(WORK),

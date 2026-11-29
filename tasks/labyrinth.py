@@ -359,15 +359,15 @@ def _wait_page(dev: Device, timeout: float = 15.0) -> str:
 
 
 def in_maze(dev: Device) -> bool:
-    """是不是已经在迷宫里面（路线页 / 加护 / 结算 / 礼物 / Win / 伙伴）。
+    """是不是已经在迷宫里面（路线页 / 准备页 / 加护 / 结算 / 礼物 / Win / 伙伴）。
 
-    给「续打」用：跑到一半断了、或手动打了一半停在加护页，再点任务就从当前层
-    接着打，不回主页重走入口（重进等于从第 1 层重来，白扔一次）。
+    给「续打」用：跑到一半断了、或手动打了一半停在加护页/房间准备页，再点任务
+    就从当前层接着打，不回主页重走入口（重进等于从第 1 层重来，白扔一次）。
     """
     dev.screen(True)
     if _on_adventure(dev) or on_gate_page(dev):
         return False
-    if is_route_page(dev):
+    if is_route_page(dev) or _on_room_prep(dev):
         return True
     for name in ("maze_jiahu_title", "maze_win", "maze_partner_title", "maze_gift_title"):
         if _has(dev, name):
@@ -675,28 +675,38 @@ ROOM_CLOSE_ZONE = (1960, 1150, 580, 280)
 ROOM_TITLES = ("maze_gift_title", "maze_win", "maze_jiahu_title", "maze_partner_title")
 
 
-def _sweep_available(dev: Device) -> bool:
-    """扫荡按钮是否可点（亮橙）。
+SWEEP_ZONE = (1830, 960, 460, 130)      # 准备页右下「使用1个」按钮（2560×1440 基准）
 
-    旧判据只看饱和度均值 —— 深红/火光的背景全都过 80（实测加护页 S=108、
-    高饱和占比 0.69），于是把结算页/加护页当成准备页，连点 20 次扫荡坐标
-    （07:55 那次就是这么卡住的）。现在：
-      1. 结算页/加护页/礼物/Win 直接排除（那些页面上的按钮不是扫荡）
-      2. 优先看「又亮又饱和」的橙色像素占比（同页实测 0.007 → 0）
-      3. 老判据留作兜底（扫荡券偏暗时），但已排除上面那些页面
+
+def _sweep_available(dev: Device) -> bool:
+    """准备页上的「使用1个（扫荡券）」现在能不能点。
+
+    三个坑，一个个踩过来的：
+      1. 靠颜色猜不行 —— 按钮是**米金色**（亮橙占比 0.001 / 平均饱和度 38），
+         永远判不出来，于是每间房都硬打 25 秒；
+      2. 全图匹配模板也不行 —— 左下角「返回」是同一套米金样式，灰的扫荡按钮
+         仍然能靠「返回」拿 0.997，于是每间房都白点一次（11-30 07:22 那一整层）；
+      3. 所以只在按钮那一小块里匹配，再看**亮度**：能扫 meanV≈212，
+         灰的（这间没有 SKIP OK）只有≈105，阈值 160 分得很开。
     """
-    if _room_close(dev) is not None:
+    if not dev.matcher.has("maze_btn_sweep"):
         return False
-    for name in ROOM_TITLES:
-        if _has(dev, name):
-            return False
-    x1, y1 = _xy(dev, 1850, 965)
-    x2, y2 = _xy(dev, 2280, 1050)
-    hsv = cv2.cvtColor(dev.screen()[y1:y2, x1:x2], cv2.COLOR_BGR2HSV)
-    s, v = hsv[:, :, 1], hsv[:, :, 2]
-    if float(((s > 90) & (v > 150)).mean()) > 0.15:
-        return True
-    return float(s.mean()) > 80 or float(np.mean(s > 60)) > 0.4
+    tpl = _tpl_gray("maze_btn_sweep")
+    if tpl is None:
+        return False
+    x, y, w, h = SWEEP_ZONE
+    x1, y1 = _xy(dev, x, y)
+    x2, y2 = _xy(dev, x + w, y + h)
+    gray = cv2.cvtColor(dev.screen(), cv2.COLOR_BGR2GRAY)
+    roi = gray[max(0, y1):y2, max(0, x1):x2]
+    if roi.shape[0] < tpl.shape[0] or roi.shape[1] < tpl.shape[1]:
+        return False
+    r = cv2.matchTemplate(roi, tpl, cv2.TM_CCOEFF_NORMED)
+    _mn, mx, _ml, ml = cv2.minMaxLoc(r)
+    if mx < 0.90:
+        return False
+    btn = roi[ml[1]:ml[1] + tpl.shape[0], ml[0]:ml[0] + tpl.shape[1]]
+    return btn.size > 0 and float(btn.mean()) > 160
 
 
 def _room_close(dev: Device):
@@ -901,20 +911,31 @@ def settle_after_battle(dev: Device, buff_type: str, do_partner: bool = False) -
     return False
 
 
-def fight_room(dev: Device, cx: int, cy: int, buff_type: str,
-               do_partner: bool = False) -> bool:
-    """打一个房间（cx,cy 是扫出来的绝对像素）。返回是否成功打完。"""
-    dev.check_cancel()
-    _tap_abs(dev, cx, cy, settle=2.2)
-    # 准备页：扫荡可点就扫荡（扫荡也会出加护/结算页）
+def _on_room_prep(dev: Device) -> bool:
+    """是不是停在房间准备页（关卡预览 + 扫荡券 + 底部[返回]/[挑战]）。
+
+    给「续打」用：手动停了、或断线重连时人可能正好站在准备页上，
+    这时直接在原地打完，别退回路线页重来。
+    """
+    return _has(dev, "maze_btn_challenge", 0.90) or _has(dev, "maze_btn_sweep", 0.88)
+
+
+def _battle_from_prep(dev: Device, buff_type: str, do_partner: bool = False) -> bool:
+    """人已经在准备页上：能用扫荡券就扫荡（秒结），否则挑战 → 编队挑战。"""
+    # 有扫荡券就别打 —— 房间卡带 SKIP OK 时按钮是亮的，扫完直接出礼物/结算
     if _sweep_available(dev):
-        dev.log.info("  扫荡可点 → 使用扫荡券")
-        _tap(dev, 2065, 1007, settle=1.8)
-        if _wait_room_done(dev, timeout=8.0) is not None:
+        dev.log.info("  扫荡券可用 → 直接扫荡（跳过战斗）")
+        _tap(dev, 2055, 1028, settle=1.6)
+        # 能扫的房间 1~2 秒就出礼物/结算页；button 是灰的（这间没有 SKIP OK）
+        # 时点了完全没反应，别在这儿干等，赶紧改走挑战
+        st = _wait_room_done(dev, timeout=5.0)
+        if st is not None:
+            dev.log.info(f"  扫荡完成: {st}")
             settle_after_battle(dev, buff_type, do_partner=do_partner)
             return True
-        dev.log.warning("  点了扫荡没反应，改走挑战")
-    # 灰色 → 挑战 → 编队挑战
+        dev.dump("maze_sweep_disabled")
+        dev.log.warning("  点了扫荡没反应（按钮是灰的），改走挑战")
+    # 灰的 → 挑战 → 编队挑战
     _tap(dev, 2167, 1321, settle=2.0)
     time.sleep(0.8)
     _tap(dev, 2205, 1067, settle=2.5)
@@ -927,6 +948,14 @@ def fight_room(dev: Device, cx: int, cy: int, buff_type: str,
     dev.log.info(f"  战斗结算: {st}")
     settle_after_battle(dev, buff_type, do_partner=do_partner)
     return True
+
+
+def fight_room(dev: Device, cx: int, cy: int, buff_type: str,
+               do_partner: bool = False) -> bool:
+    """打一个房间（cx,cy 是扫出来的绝对像素）。返回是否成功打完。"""
+    dev.check_cancel()
+    _tap_abs(dev, cx, cy, settle=2.2)
+    return _battle_from_prep(dev, buff_type, do_partner)
 
 
 def _confirm_clear(dev: Device, x: int, y: int, timeout: float = 12.0) -> bool:
@@ -960,6 +989,12 @@ def play_floor(dev: Device, buff_type: str) -> bool:
     tried: set[tuple[int, int]] = set()      # 打完也没 CLEAR 的房间，不再反复点
     for _ in range(24):                      # 每层最多 6 房，留余量防死循环
         dev.check_cancel()
+        # 上次停在房间准备页（手动停/断线）→ 就地打完，别退回路线页重新点
+        if _on_room_prep(dev):
+            dev.log.info("  人已经在房间准备页，就地打完这间")
+            if not _battle_from_prep(dev, buff_type):
+                return False
+            continue
         settle_after_battle(dev, buff_type)   # 上一步的结算页/加护没关干净先关掉
         dev.wait_stable(timeout=1.5)
         rooms = scan_rooms(dev)
