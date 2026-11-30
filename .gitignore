@@ -1,5 +1,7 @@
 # 浏览器 profile（2G，含登录 cookie，绝对不能进仓库）
 chrome-data/
+# 面板窗口自己的 profile（独立进程，关窗即退）
+panel-data/
 # 运行日志与截图流水
 logs/
 # Python 字节码

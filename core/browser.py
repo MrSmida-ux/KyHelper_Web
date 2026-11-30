@@ -335,6 +335,10 @@ class GameSession:
             "--no-first-run",
             "--no-default-browser-check",
             "--hide-crash-restore-bubble",
+            # 关掉后台驻留：默认（Edge 的「启动增强」/ Chrome 的后台模式）关窗后
+            # 进程还挂着，`_supervise` 靠「进程退没退」判断用户关没关窗口就永远
+            # 判不出来，任务管理器里也会留下一堆 --no-startup-window 的浏览器。
+            "--disable-background-mode",
             # 注意：这里**不要**加 --force-device-scale-factor=1。
             # 那会把整个窗口压成 1x —— 4K 屏上字小到看不清（登录时人得看得见）。
             # 画布 2x 的浪费已经由识别阶段的 Emulation.setDeviceMetricsOverride
@@ -1040,6 +1044,17 @@ class GameSession:
         self.cdp = None
         self.target_id = ""
         self.mode = ""
+
+    def close_owned_browser(self, wait: float = 6.0) -> bool:
+        """只关「本程序自己拉起来的」浏览器；用户自己开的那个绝对不碰。
+
+        程序退出时用：不然窗口关掉后 Chrome/Edge 进程还挂在那儿，下次再启动
+        又是新的一个，越攒越多（`quit_browser` 会发 Browser.close，连外部的
+        浏览器一起关，所以必须先确认 `_proc` 是我们起的）。
+        """
+        if self._proc is None:
+            return False
+        return self.quit_browser(wait)
 
     def quit_browser(self, wait: float = 8.0) -> bool:
         """把自己起的那个 Chrome 整只关掉（不碰用户平时那个）。

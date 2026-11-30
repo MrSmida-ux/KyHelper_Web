@@ -416,6 +416,7 @@ update:
 | 任务卡在某个界面 | 多半是返回键。给那个页面录个 `btn_back`（见第五节） |
 | 4K 屏字太小 | 已跟随系统缩放，不强制 1x。仍是 1x 就检查是否有旧进程在跑（`run.py` 只应有一个） |
 | 看不到控制面板 | 默认就是独立面板；若把 `ui.overlay` 改成了 `true`，浮层被页面换 DOM 清掉时程序会在 30 秒后兜底开独立窗口 |
+| 关了面板窗口，进程/浏览器还在后台 | 1.2.3 修了：面板用游戏那个浏览器（独立 `panel-data/` profile）+ `--disable-background-mode`，**关窗即退**，游戏窗口一起关，不留 `msedge.exe --no-startup-window`。不想这样就在面板顶栏点「退出」，或把 `ui.exit_when_closed` 改成 `false` |
 | 版本号点开说「仓库暂不可访问」 | 仓库私有或改名了，检查被跳过。等它重新 public 就会通；fork 的话把 `update.repo` 改成你的地址 |
 | 更新后没重启起来 / 想退回旧版 | 先看 `logs/update.log`；旧版完整备份在 `update/backup/`，把里面的 `KyHelper_Web.exe` 和 `_internal/` 挪回上一级即可 |
 

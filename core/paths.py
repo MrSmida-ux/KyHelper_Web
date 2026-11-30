@@ -63,7 +63,7 @@ def _copy_missing(src: Path, dst: Path, pattern: str = "*") -> None:
 def ensure_layout(root: Path | None = None) -> None:
     """首次运行把目录建好，并把内置资源复制到可写目录（用户裁的新模板要能落地）。"""
     r = root or app_dir()
-    for d in ("logs", "logs/shots", "logs/fails", "tasks/recipes", "chrome-data"):
+    for d in ("logs", "logs/shots", "logs/fails", "tasks/recipes", "chrome-data", "panel-data"):
         (r / d).mkdir(parents=True, exist_ok=True)
 
     dst = r / "assets" / "templates"

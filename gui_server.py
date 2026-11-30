@@ -59,6 +59,12 @@ REF_W, REF_H = 2560, 1440
 # 最近一次收到请求的时间：自动更新重启后靠它判断「面板是不是还开着」，
 # 开着就不再弹第二个窗口（旧面板自己会刷新）。
 LAST_HIT = [0.0]
+# 本程序开出来的面板窗口进程（只认自己起的那个，退出时直接收掉）。
+PANEL_PROC: list = [None]
+# 面板页面被关掉的时间（前端 pagehide 时 sendBeacon 报的）。0 = 没关。
+BYE_AT = [0.0]
+# HTTP 服务句柄，退出时要用它 shutdown。
+HTTPD: list = [None]
 
 
 # ---------------------------------------------------------------- 日志收集
@@ -1137,6 +1143,15 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         d = self._body()
         try:
+            if u.path == "/api/bye":
+                # 面板页面要关了（关窗、刷新都会发）。刷新时新页面马上会来请求，
+                # 看门狗会把这次 bye 作废；只有真关窗（之后一直没人敲门）才收摊。
+                BYE_AT[0] = time.time()
+                return self._json({"ok": True})
+            if u.path == "/api/quit":
+                # 面板上的「退出」按钮：先回响应，再收摊（否则前端拿不到 200）
+                threading.Timer(0.4, _hard_exit, args=("面板点了退出",)).start()
+                return self._json({"ok": True})
             if u.path == "/api/run":
                 return self._json(s.start_run(d.get("keys") or []))
             if u.path == "/api/stop":
@@ -1293,25 +1308,78 @@ def pick_port(start: int = 8765) -> int:
 
 
 def open_ui(url: str) -> None:
-    """用 Edge/Chrome 的 app 模式打开控制面板（无地址栏，像个小应用）。"""
-    cands = [
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    """用 Chrome/Edge 的 app 模式打开控制面板（无地址栏，像个小应用）。
+
+    候选顺序**先跟游戏那个浏览器对齐**：游戏跑在 Chrome 里，以前这里却写死
+    Edge 优先，于是额外拉起一个 Edge —— 看着就像「明明用 Chrome，为什么还要
+    开 Edge」。现在默认用同一个浏览器（游戏用的是哪个就用哪个），只有系统里
+    没有 Chrome 才退回 Edge。
+
+    两个必须项（11-30 那次任务管理器里的 `msedge.exe --no-startup-window` 就是
+    缺了这两个造成的）：
+
+    1. **独立 profile**（`panel-data/`）。不指定时窗口其实是塞进用户平时那个
+       浏览器里的：关掉窗口后按「启动增强 / 后台模式」继续挂着，既占内存，
+       又让人没法清缓存 —— Edge 会弹「MSEdge 正在运行，要清理缓存和 cookies
+       必须将其关闭」。
+    2. `--disable-background-mode`：关窗即退，不留后台进程。
+
+    进程句柄留在 `PANEL_PROC` 里，程序退出时直接收掉（见 close_panel）。
+    """
+    cands: list[str] = []
+    try:
+        if SESSION.game.chrome:
+            cands.append(SESSION.game.chrome)   # 跟着游戏走（一般是 Chrome）
+    except Exception:
+        pass
+    cands += [
         r"C:\Program Files\Google\Chrome\Application\chrome.exe",
         r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"),
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
     ]
+    try:
+        profile = paths.app_dir() / "panel-data"
+        profile.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        profile = None
+    tried: set[str] = set()
     for exe in cands:
-        if os.path.exists(exe):
-            try:
-                subprocess.Popen(
-                    [exe, f"--app={url}", "--window-size=1280,860",
-                     "--window-position=980,40"],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                )
-                return
-            except Exception:
-                pass
+        if not exe or exe in tried or not os.path.exists(exe):
+            continue
+        tried.add(exe)
+        args = [exe, f"--app={url}", "--window-size=1280,860",
+                "--window-position=980,40",
+                "--no-first-run", "--no-default-browser-check",
+                "--disable-background-mode",
+                "--hide-crash-restore-bubble",
+                "--disable-features=CalculateNativeWinOcclusion"]
+        if profile is not None:
+            args.insert(3, f"--user-data-dir={profile}")
+        try:
+            PANEL_PROC[0] = subprocess.Popen(
+                args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return
+        except Exception:
+            PANEL_PROC[0] = None
     webbrowser.open(url)
+
+
+def close_panel() -> None:
+    """关掉本程序开的面板窗口（只认自己起的 pid，用户自己的浏览器不碰）。"""
+    p = PANEL_PROC[0]
+    PANEL_PROC[0] = None
+    if p is None or p.poll() is not None:
+        return
+    try:
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(p.pid)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0,
+        )
+    except Exception:
+        pass
 
 
 def open_panel(url: str) -> bool:
@@ -1378,6 +1446,74 @@ def _open_if_panel_missing(url: str) -> None:
     open_ui(url)
 
 
+def _hard_exit(reason: str) -> None:
+    """收摊退出：停任务 → 停画面流 → 关**自己拉起的**浏览器 → 关面板 → 硬退出。
+
+    为什么必须 os._exit：进程里还有画面流、守护、更新检查一堆守护线程，正常退出
+    会卡在收尾上 —— 用户看到的就是「窗口全关了，进程还在任务管理器里」。这里按
+    顺序把该关的都关掉，然后直接掐进程，一个都不留。
+    """
+    try:
+        SESSION.log.info(f"退出程序：{reason}")
+    except Exception:
+        pass
+    try:
+        SESSION.cancel.set()          # 正在跑的任务先停手，别再点游戏
+    except Exception:
+        pass
+    try:
+        SESSION.shutdown()            # 停画面流、解 CDP
+    except Exception:
+        pass
+    try:
+        SESSION.game.close_owned_browser()
+    except Exception:
+        pass
+    try:
+        close_panel()
+    except Exception:
+        pass
+    try:
+        HTTPD[0].shutdown()
+    except Exception:
+        pass
+    time.sleep(0.3)
+    os._exit(0)
+
+
+def _panel_watchdog() -> None:
+    """看住面板窗口：人把窗口关了，整个程序就收摊。
+
+    以前面板窗口一关，HTTP 服务 + 浏览器进程全都留在后台（任务管理器里那个
+    `msedge.exe --no-startup-window` 就是这么攒下来的）。判据分三层：
+
+    - 前端 `pagehide` 时 `sendBeacon('/api/bye')` 报一声：关窗、刷新都会发，
+      所以还要等 3 秒 —— 刷新的话新页面会立刻重新来请求（LAST_HIT 变新），
+      把这个 bye 作废；真关了就没有新请求，才退出。
+    - 最小化不会触发（页面变 hidden 但不会卸载），不会误杀。
+    - 兜底：10 分钟一个请求都没有。Chrome 最狠的后台节流也有 1 分钟一次，
+      真开着不会静默这么久。
+    """
+    seen = False
+    while True:
+        time.sleep(1.0)
+        if LAST_HIT[0] > 0:
+            seen = True
+        if not seen:
+            continue                     # 面板还没连上（刚启动 / 更新重启等待期）
+        if SESSION.running or SESSION.recording:
+            continue                     # 任务在跑：先让它跑完再退
+        bye = BYE_AT[0]
+        if bye > 0:
+            if LAST_HIT[0] > bye + 0.5:
+                BYE_AT[0] = 0.0          # 页面刷新回来了，不算关
+                continue
+            if time.time() - bye > 3.0 and time.time() - LAST_HIT[0] > 2.0:
+                _hard_exit("面板窗口已关闭")
+        if time.time() - LAST_HIT[0] > 600:
+            _hard_exit("面板 10 分钟没有任何请求，窗口应该已经关了")
+
+
 def main(open_browser: bool = True, updated: bool = False) -> None:
     global SESSION
     SESSION = Session()
@@ -1392,6 +1528,7 @@ def main(open_browser: bool = True, updated: bool = False) -> None:
     SESSION.log.info(f"控制面板：{url}")
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     httpd.daemon_threads = True
+    HTTPD[0] = httpd
 
     def _quit_for_update() -> None:
         """换包前收摊：停画面流、解 CDP、关 HTTP 服务，然后硬退出。
@@ -1429,6 +1566,13 @@ def main(open_browser: bool = True, updated: bool = False) -> None:
             # 浮层模式：不弹独立窗口，25 秒后确认浮层有没有装上
             SESSION.log.info("面板走浮层：控制按钮在游戏窗口右上角（Ctrl+Shift+X 停止）")
             threading.Timer(2.0, _open_panel_if_overlay_failed, args=(url,)).start()
+
+        # 关掉面板窗口 = 退出程序（含浏览器进程）。浮层模式没有独立窗口，
+        # 关的是游戏窗口，那由守护线程自己处理，不走这套。
+        if bool(ui.get("exit_when_closed", True)) and not bool(ui.get("overlay", False)):
+            threading.Thread(target=_panel_watchdog, name="panel-watchdog",
+                             daemon=True).start()
+
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

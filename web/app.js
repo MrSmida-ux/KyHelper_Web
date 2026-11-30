@@ -1328,6 +1328,25 @@ $('donateClose').onclick = () => { $('donateDlg').hidden = true; };
 $('donateOk').onclick = () => { $('donateDlg').hidden = true; };
 $('donateDlg').onclick = (e) => { if (e.target === $('donateDlg')) $('donateDlg').hidden = true; };
 
+// 退出程序：连游戏浏览器一起关，通知服务端收摊后自己停掉轮询
+$('btnQuit').onclick = async () => {
+  if (!confirm('退出程序？游戏窗口也会一起关掉。')) return;
+  try { await api('/api/quit', {}); } catch (e) { /* 服务已经退了，正常 */ }
+  let n = 0;
+  const wait = setInterval(async () => {
+    try {
+      const r = await fetch('/api/state', { cache: 'no-store' });
+      if (!r.ok) throw new Error('gone');
+    } catch (e) {
+      clearInterval(wait);
+      document.body.innerHTML =
+        '<div style="display:flex;align-items:center;justify-content:center;'
+        + 'height:100vh;color:#9aa4b2;font-size:14px">程序已退出，这个窗口可以直接关掉。</div>';
+    }
+    if (++n > 20) clearInterval(wait);
+  }, 300);
+};
+
 // ---------------------------------------------------------------- 启动
 // ?once=1 只取一次画面，用于截图和静态预览（持续轮询会让无头浏览器永远不空闲）
 const ONCE = new URLSearchParams(location.search).has('once');
@@ -1344,6 +1363,10 @@ if (ONCE) {
     S.logSeq = d.seq;
   }).catch(() => {});
 } else {
+  // 关窗/刷新都发一声：服务端的看门狗靠它区分「真关了」和「刷新后马上回来」
+  window.addEventListener('pagehide', () => {
+    try { navigator.sendBeacon('/api/bye'); } catch (e) { /* 忽略 */ }
+  });
   // 不在这里开画面流：等第一次 /api/state 回来看 preview 开关
   logLoop();
   stateLoop();

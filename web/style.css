@@ -104,6 +104,17 @@ body {
   border-color: var(--line); background: rgba(240,166,60,.12); color: var(--text);
 }
 
+/* 顶栏退出：低调一点，鼠标上去才泛红，免得误点 */
+.quit-btn {
+  background: none; border: 1px solid transparent; border-radius: 5px;
+  padding: 2px 6px; margin: -2px -6px;
+  color: var(--dim2); font: inherit; font-size: 11.5px; cursor: pointer;
+  white-space: nowrap;
+}
+.quit-btn:hover {
+  border-color: rgba(255,110,110,.5); background: rgba(255,80,80,.12); color: #ffb4b4;
+}
+
 /* 赞赏弹窗：两张码并排（微信 / 支付宝） */
 .donate-box { width: min(520px, calc(100vw - 48px)); }
 .donate-grid {
