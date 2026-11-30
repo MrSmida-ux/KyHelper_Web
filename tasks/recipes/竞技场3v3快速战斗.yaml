@@ -21,18 +21,26 @@ steps:
     at:
     - 1634
     - 694
-- tap_img:
+- if:
     target: rec_竞技场3v3快速战斗_05
-    timeout: 6
-    at:
-    - 780
-    - 889
-- tap_img:
-    target: rec_竞技场3v3快速战斗_06
-    timeout: 6
-    at:
-    - 1292
-    - 1051
+    threshold: 0.9
+    timeout: 3
+    then:
+    - note: 有可领取的竞技币（时间奖励）→ 领取，再关掉奖励弹窗
+    - tap_img:
+        target: rec_竞技场3v3快速战斗_05
+        timeout: 6
+        at:
+        - 780
+        - 889
+    - tap_img:
+        target: rec_竞技场3v3快速战斗_06
+        timeout: 8
+        at:
+        - 1292
+        - 1051
+    else:
+    - note: 没有可领取的竞技币（时间奖励 0/时，领取按钮是灰的）→ 跳过领取
 - tap_img:
     target: rec_竞技场3v3快速战斗_07
     timeout: 6

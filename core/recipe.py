@@ -40,6 +40,11 @@
   组织类
     repeat: {times: 3, steps: [...]}     循环
     if: 模板名 {then: [...], else: [...]} 条件分支
+    if: {target: 模板名, timeout: 3, then: [...], else: [...]}
+                             timeout 可选：先等它最多这么多秒再判断。
+                             用来判断「这个按钮今天在不在」——比如竞技场的
+                             「领取」按钮，没东西可领时游戏直接把它变灰/藏起来，
+                             等 3 秒还认不出来就走 else 跳过。
     if_red: {region: [x1,y1,x2,y2], min: 0.08, then: [...], else: [...]}
                              区域内红色像素占比够不够 —— 专门用来判断
                              「图标上有没有红色数字角标」。角标里的数字会变，
@@ -373,7 +378,8 @@ def _exec_one(dev: Device, st: Step, log, head: str, depth: int) -> None:
         return
 
     if op == "sleep":
-        import time
+        # 注意：别在这里 import time —— 会把 time 变成整个函数的局部变量，
+        # 上面 if/timeout 那段在赋值前引用就会 UnboundLocalError。
         secs = float(_v(a, "value", a.get("seconds", 1)) or 1)
         log.info(f"{head} 等待 {secs:.1f}s")
         # 分段睡：录制脚本里常见 sleep 10~30s，整段睡过去按了停止要等很久才停
@@ -411,12 +417,20 @@ def _exec_one(dev: Device, st: Step, log, head: str, depth: int) -> None:
     if op == "if":
         cond = _v(a)
         th = a.get("threshold")
-        if dev.exists(cond, th):
-            log.info(f"{head} 条件成立 [{cond}]")
-            exec_steps(dev, parse_steps(a.get("then", [])), log, depth + 1)
-        else:
-            log.info(f"{head} 条件不成立 [{cond}]")
-            exec_steps(dev, parse_steps(a.get("else", [])), log, depth + 1)
+        to = float(a.get("timeout", 0) or 0)
+        ok = False
+        deadline = time.time() + max(0.0, to)
+        while True:
+            dev.check_cancel()
+            dev.screen(True)          # if 常拿来判断「今天这个按钮在不在」，不能读旧帧
+            if dev.exists(cond, th):
+                ok = True
+                break
+            if time.time() >= deadline:
+                break
+            time.sleep(0.25)
+        log.info(f"{head} 条件{'成立' if ok else '不成立'} [{cond}]")
+        exec_steps(dev, parse_steps(a.get("then" if ok else "else", [])), log, depth + 1)
         return
 
     if op == "if_red":
