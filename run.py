@@ -120,6 +120,25 @@ def cmd_list() -> int:
 
 
 def cmd_run(keys: list[str], dry: bool) -> int:
+    # 先把要跑的任务定下来，再去连浏览器 —— 名字写错就别白连一次。
+    #
+    # 这个顺序是有教训的：以前是 `[j for j in jobs if j.key in keys] or jobs`，
+    # 名字写错（比如把中文名当 key 传）列表就是空的，`or jobs` 直接把**全部任务**
+    # 跑一遍。12-02 05:47 就这么把当天已经做完的日常又跑了一遍，白耗了体力、
+    # 扫荡券和竞技场次数。现在 key 和 name 都认，但一个都对不上就报错退出。
+    jobs = load_jobs(ROOT)
+    if keys:
+        want = [j for j in jobs if j.key in keys or j.name in keys]
+        if not want:
+            print(f"没有这个任务：{'、'.join(keys)}")
+            print("用 -l 看任务列表（key 和名字都行）")
+            return 2
+        missing = [k for k in keys if k not in {j.key for j in want} | {j.name for j in want}]
+        if missing:
+            print(f"没找到：{'、'.join(missing)}（其余的照跑）")
+    else:
+        want = jobs
+
     cfg = bootstrap.load_config(ROOT)
     log = setup("INFO", str(ROOT / "logs"))
     game, cap, matcher, dev = _mk(cfg, log)
@@ -134,8 +153,6 @@ def cmd_run(keys: list[str], dry: bool) -> int:
     cap.start()
     cap.wait_new(0, timeout=6)
 
-    jobs = load_jobs(ROOT)
-    want = [j for j in jobs if j.key in keys] or jobs
     opts = load_options(ROOT)
     opts_map = {j.key: resolved_options(j, opts) for j in want if j.options}
     print(BOOT)
