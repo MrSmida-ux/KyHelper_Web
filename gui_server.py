@@ -270,9 +270,15 @@ class Session:
                     # 它会重新独占 cookie 库，拷贝直接失败
                     continue
                 if self.running:
-                    # 跑任务时别折腾画面，只需要防一手：窗口被最小化（Win+D 之类）
-                    # 会让 Chrome 直接停止出帧 —— 发现就原地恢复。
+                    # 跑任务时别折腾画面，只需要防两手：
+                    #   · 窗口被最小化（Win+D 之类）Chrome 会直接停止出帧 → 原地恢复
+                    #   · 窗口尺寸被改了（用户拉窗口 / 别的程序最大化）→ 只重量坐标，
+                    #     不重排。不然 Capture 还在按旧尺寸裁帧，识别会整片对不上
                     self.game.ensure_visible()
+                    try:
+                        self.game.refresh_geometry_quiet()
+                    except Exception:
+                        pass
                     continue
                 # 空闲时只做三件轻量的事：窗口尺寸变了才重新对齐；加载完了对齐一次；
                 # 顺手看一眼浮层还在不在（页面换 DOM 会把节点清掉，见 core/overlay.py）

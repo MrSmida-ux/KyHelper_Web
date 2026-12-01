@@ -1515,6 +1515,43 @@ class GameSession:
         self._overlay_ok = False
         return self._ensure_overlay()
 
+    def refresh_geometry_quiet(self) -> bool:
+        """任务运行中专用：窗口尺寸被外部改了，就**只重新量一次**，不重排画面。
+
+        为什么需要：跑任务时守护线程是「别折腾画面」的，只在空闲时做
+        refresh_geometry。可窗口尺寸一旦被改（用户手拉窗口、别的程序最大化、
+        双屏切换），self.vw/vh 和 geo 还是旧值 —— 而 Capture._fit 正是按这两个
+        值裁帧的，于是整帧错位（画面缩在中间、四周黑边），所有模板一起失效：
+        认不到房间、认不到确定按钮、点了也点空。
+
+        12-02 05:31 迷宫第 4 层就是这么卡死的：窗口被最大化之后，最后一间房
+        打出了礼物弹窗，但 maze_btn_ok 一直匹配不上（现场截图里只有 0.57），
+        结算链转了 8 轮都没关掉，最后扫出 0 间房判失败。
+
+        这里刻意不调 settle_layout()：任务正在点，重排会把画面挪一下，
+        反而更容易点空。只 measure()（纯 JS 读取，不改样式）就够了。
+        """
+        cdp = self.cdp
+        if cdp is None or cdp.error:
+            return False
+        now = time.time()
+        if now - self._last_geo < 2.0:
+            return False
+        self._last_geo = now
+        prev = (self.vw, self.vh)
+        if not self._sync_viewport():
+            return False
+        if abs(self.vw - prev[0]) < 2 and abs(self.vh - prev[1]) < 2:
+            return False
+        self.log.warning(f"  任务中窗口尺寸变了（{prev[0]}×{prev[1]} → "
+                         f"{self.vw}×{self.vh}），重新量一次画面位置")
+        self._settled = False
+        if self.measure() is None:
+            return False
+        self.log.info(f"  画面位置已更新：x={self.geo['x']:.0f} y={self.geo['y']:.0f} "
+                      f"{self.geo['w']:.0f}×{self.geo['h']:.0f}")
+        return True
+
     def refresh_geometry(self, force: bool = False) -> bool:
         """只做一件事：窗口尺寸**真的**变了才重新对齐一次；没变只重量坐标。
 
