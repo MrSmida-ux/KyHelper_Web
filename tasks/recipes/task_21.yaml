@@ -1,0 +1,123 @@
+key: task_21
+name: 无限讨伐战(先手动打一次)-261202
+desc: 无限讨伐战：能 SKIP 就 SKIP（两次），SKIP 不可用才真打一场；每次 SKIP 后关掉结算 → 返回首页
+steps:
+- home
+# —— 进活动页 ——
+- tap_img:
+    target: rec_task_21_01
+    timeout: 6
+    at: [1269, 1364]
+- tap_img:
+    target: rec_task_21_02
+    timeout: 6
+    at: [2183, 879]
+- tap_img:
+    target: rec_task_21_03
+    timeout: 6
+    at: [1553, 349]
+# —— 进「无限讨伐战」，落到准备页 ——
+- tap_img:
+    target: rec_task_21_04
+    timeout: 6
+    at: [2130, 935]
+- tap_img:
+    target: rec_task_21_05
+    timeout: 6
+    at: [2139, 850]
+# —— 第一轮：优先 SKIP，没有 SKIP 才真打 ——
+# 以前是写死「挑战 → 挑战 → 打完 → 关闭」，SKIP 明明亮着也白打两分半。
+# 这里先看准备页上有没有 SKIP（11 号模板，录制时相似度 1.0），
+# 有就直接跳；没有就照录制原样打一场。
+- if:
+    target: rec_task_21_11
+    threshold: 0.9
+    timeout: 8
+    then:
+    - note: 准备页有 SKIP → 直接跳过第一场，不打了
+    - tap_img:
+        target: rec_task_21_11
+        timeout: 6
+        at: [1653, 1314]
+    - tap_img:
+        target: rec_task_21_12
+        timeout: 10
+        optional: true
+        region: [1700, 1100, 2400, 1440]
+    else:
+    - note: 没有 SKIP（今天第一场必须真打）→ 挑战 → 挑战 → 关掉结算
+    - tap_img:
+        target: rec_task_21_06
+        timeout: 6
+        at: [2106, 1302]
+    - tap_img:
+        target: rec_task_21_07
+        timeout: 6
+        at: [2139, 1085]
+    # 战斗打多久由引擎自己等（看到战斗 HUD 就一直等，最长 10 分钟）
+    - tap_img:
+        target: rec_task_21_08
+        timeout: 10
+        at: [2063, 1317]
+# —— 第二轮：再进准备页，SKIP 第 2 次 ——
+- tap_img:
+    target: rec_task_21_09
+    timeout: 8
+    at: [2147, 922]
+- tap_img:
+    target: rec_task_21_10
+    timeout: 8
+    at: [2095, 866]
+# 锚点：SKIP 出来了才说明真站在准备页上，没出来就别往下瞎点
+- wait:
+    target: rec_task_21_11
+    timeout: 15
+- tap_img:
+    target: rec_task_21_11
+    timeout: 6
+    at: [1653, 1314]
+# SKIP 的结算弹窗（和第一场打完那个不是同一个位置，别用 08）
+- tap_img:
+    target: rec_task_21_12
+    timeout: 10
+    optional: true
+    region: [1700, 1100, 2400, 1440]
+# —— 第三轮：SKIP 第 2 次（同一套动作）——
+# 今天只给一次时 SKIP 按钮不会出现，这一段整体跳过直接收尾，
+# 不再硬等 6 秒判失败。
+- if:
+    target: rec_task_21_13
+    threshold: 0.9
+    timeout: 5
+    then:
+    - note: 还有一次 SKIP → 再跳一次
+    - tap_img:
+        target: rec_task_21_13
+        timeout: 6
+        at: [1656, 1320]
+    # 第二次 SKIP 同样要关结算，否则返回/首页点不动，任务停在弹窗上
+    - tap_img:
+        target: rec_task_21_12
+        timeout: 10
+        optional: true
+        region: [1700, 1100, 2400, 1440]
+    # 次数用完可能再弹一个提示，还在就顺手关掉
+    - tap_img:
+        target: rec_task_21_12
+        timeout: 5
+        optional: true
+        region: [1700, 1100, 2400, 1440]
+    else:
+    - note: SKIP 没出来（今天只剩一次 / 次数用完）→ 不跳了，直接收尾
+# —— 收尾 ——
+- tap_img:
+    target: rec_task_21_14
+    timeout: 8
+    optional: true
+    at: [1360, 1339]
+- tap_img:
+    target: rec_task_21_15
+    timeout: 8
+    optional: true
+    at: [374, 1402]
+- home
