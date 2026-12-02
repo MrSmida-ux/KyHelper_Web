@@ -210,12 +210,17 @@ def close_result_page(dev: Device, rounds: int = 4, settle_wait: float = 6.0) ->
     return closed
 
 
-def close_battle_end_page(dev: Device, rounds: int = 3, settle_wait: float = 5.0) -> bool:
+def close_battle_end_page(dev: Device, rounds: int = 3, settle_wait: float = 5.0,
+                          title_th: float = BATTLE_END_THRESHOLD) -> bool:
     """通用兜底：若停在「Battle End」全屏结算页，点右下角[关闭]关掉它。
 
     和 close_result_page 是两套皮肤，别合并。「Battle End」页只认标题大字
     （实测本页 1.000，其余 66 张历史截图最高 0.33），按页面里的橙色[关闭]
     位置点；认不出按钮就留现场不乱点。返回是否确实关掉过。
+
+    title_th：SKIP 出来的那层结算浮层是半透明的，同一行「Battle End」只有
+    0.81（12-03 04:01 实测），用默认 0.88 认不出来 → 浮层盖住底下的准备页，
+    返回/首页都点不动。ensure_home 兜底时传低一点的阈值。
     """
     if not dev.matcher.has(BATTLE_END_TITLE):
         return False
@@ -226,7 +231,7 @@ def close_battle_end_page(dev: Device, rounds: int = 3, settle_wait: float = 5.0
         while time.time() < deadline:
             dev.check_cancel()
             dev.screen(True)
-            if dev.exists(BATTLE_END_TITLE, BATTLE_END_THRESHOLD):
+            if dev.exists(BATTLE_END_TITLE, title_th):
                 shown = True
                 break
             if is_home(dev):
@@ -289,25 +294,39 @@ def in_battle(dev: Device) -> bool:
     return False
 
 
-def battle_over(dev: Device, hold: float = BATTLE_QUIET_HOLD, timeout: float = 600.0) -> bool:
-    """战斗是否真的结束了：必须连续 hold 秒都看不到 HUD 才算。
+def battle_over(dev: Device, hold: float = BATTLE_QUIET_HOLD, timeout: float = 600.0,
+                start_grace: float = 30.0) -> bool:
+    """战斗是否真的结束了：先确认战斗**真的开始了**，再要求连续 hold 秒没 HUD。
 
-    单帧判定太脆：技能特写、转场闪白都会让 HUD 消失一两秒，以前一帧没认到
-    就宣布「打完了」，接着在战斗里点下一步/按返回，任务整条链崩掉。
-    这里只要中途 HUD 再出现一次就清零重数。
+    两个坑都要躲：
+    1) 技能特写、转场闪白会让 HUD 消失一两秒 —— 所以要求连续 hold 秒都没有。
+    2) 更阴的一个：点完「挑战」到 HUD 出来之间有十几秒加载转场，这期间屏幕
+       本来就没有 HUD。12-03 03:44 无限讨伐战就是这么崩的：刚点完挑战就开始
+       数「安静」，6 秒一到宣布「打完了」，于是在战斗里点关闭、按返回，任务
+       卡在 Battle End 页，后面迷宫/PASS 全废。所以先给 start_grace 秒等 HUD
+       出现，并且要连续两帧都认到才算「真的开打了」（躲开转场一闪而过的误命
+       中）。HUD 一直不出现，说明压根没进战斗（或者瞬间结束），直接返回 True。
     """
     deadline = time.time() + max(1.0, timeout)
+    start_deadline = time.time() + max(0.0, start_grace)
+    seen = 0
     quiet_since = None
     while time.time() < deadline:
         dev.check_cancel()
         dev.screen(True)
-        if in_battle(dev):
+        alive = in_battle(dev)
+        if alive:
+            seen = min(2, seen + 1)
             quiet_since = None
+        elif seen < 2:
+            # 还没确认战斗开始：转场/加载里等一等
+            if time.time() >= start_deadline:
+                return True
         elif quiet_since is None:
             quiet_since = time.time()
         elif time.time() - quiet_since >= hold:
             return True
-        time.sleep(1.0)
+        time.sleep(1.0 if alive else 0.8)
     return False
 
 
@@ -367,7 +386,8 @@ def ensure_home(dev: Device, tries: int = 5, grace: float = 10.0) -> bool:
     # 先在这里兜底关掉（录制任务打完战斗停在结算页时就靠它）。
     close_result_page(dev)
     # 「Battle End」是另一套皮肤的结算页（无限讨伐战这类），同样吃返回键
-    close_battle_end_page(dev)
+    # SKIP 出来的浮层是半透明的，标题只有 0.81 → 这里放低阈值认它
+    close_battle_end_page(dev, title_th=0.78)
     # 救援战「报酬一览」是模态面板，点偏[关闭]后会留着盖住主页 → 同样兜底关掉
     close_reward_page(dev)
 
@@ -394,7 +414,7 @@ def ensure_home(dev: Device, tries: int = 5, grace: float = 10.0) -> bool:
             _settle(dev, 3)
             continue
         # Battle End 结算页同理（换成标题大字皮肤的那种）
-        if close_battle_end_page(dev, settle_wait=3):
+        if close_battle_end_page(dev, settle_wait=3, title_th=0.78):
             _settle(dev, 3)
             continue
         # 报酬一览面板可能被动画留着 → 关掉再继续

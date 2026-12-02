@@ -36,6 +36,10 @@
     wait_any: [a, b]         等其中任意一个出现
     wait_stable: 秒           等画面停止变化
     sleep: 秒                 死等
+    wait_battle: {timeout: 600, grace: 30}
+                             等这场战斗打完：先最多 grace 秒等战斗 HUD 出来，
+                             再等它连续几秒消失。录制时「点完挑战 → 手打一场
+                             → 点关闭」中间的等待录不进去，就靠它补。
 
   组织类
     repeat: {times: 3, steps: [...]}     循环
@@ -370,6 +374,26 @@ def _exec_one(dev: Device, st: Step, log, head: str, depth: int) -> None:
         secs = float(_v(a, "timeout", _v(a, "value", 8)) or 8)
         dev.wait_stable(timeout=secs)
         log.info(f"{head} 画面已稳定")
+        return
+
+    if op == "wait_battle":
+        secs = float(a.get("timeout", 600) or 600)
+        grace = float(a.get("grace", 30) or 0)
+        log.info(f"{head} 等战斗打完（最长 {secs:.0f}s）")
+        over = flows.battle_over(dev, timeout=secs, start_grace=grace)
+        if not over:
+            # 不在战斗里抛 NotFound —— 那会让引擎去重试上一步（在战斗里重点
+            # 「挑战」/按返回，会多消耗次数或弹出游戏菜单）。留现场继续往下走。
+            log.warning(f"{head} 等了 {secs:.0f}s 还没打完，继续后面的步骤（可能失败，请看现场）")
+            dev.dump("wait_battle_timeout")
+            return
+        dev.wait_stable(timeout=6)
+        # 结算页常晚几秒才渲染，给一点固定缓冲，免得下一步的「关闭」找不到
+        end = time.time() + 2.5
+        while time.time() < end:
+            dev.check_cancel()
+            time.sleep(min(0.2, max(0.0, end - time.time())))
+        log.info(f"{head} 战斗结束")
         return
 
     if op == "sleep":
