@@ -211,15 +211,10 @@ def _wait_recorded_battle(dev: Device, log=None) -> bool:
             log.info("  " + msg)
 
     say("录制步骤触发了一场战斗，等它打完（最长 10 分钟）…")
-    deadline = time.time() + 600.0
-    finished = False
-    while time.time() < deadline:
-        dev.check_cancel()
-        dev.screen(True)
-        if not flows.in_battle(dev):
-            finished = True
-            break
-        time.sleep(1.5)
+    # 判定交给 flows.battle_over：必须连续几秒看不到 HUD 才算打完。
+    # 以前这里是一帧没认到就 break —— 必杀演出盖住 HUD 的那一帧会让它
+    # 以为战斗结束了，接着就在战斗中重试下一步/按返回，12-03 就是这么崩的。
+    finished = flows.battle_over(dev, hold=flows.BATTLE_QUIET_HOLD, timeout=590.0)
     # 打完后结算页可能晚几秒渲染。给 6 秒缓冲（期间画面可能一直在动，
     # wait_stable 会提前返回），确保下一步的「关闭」模板能找到，而不是又超时。
     if finished:

@@ -21,3 +21,6 @@ update/
 
 # 内容热更新的本地基线（记着「上次写进去的是哪一版」，每台机器不一样）
 tasks/.content-state.json
+
+# 网页版 WebGL 着色器缓存（每个环境各一份，百来 MB）
+web_cache/

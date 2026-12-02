@@ -119,17 +119,36 @@ def dismiss_announcements(dev: Device, rounds: int = 4) -> int:
 BATTLE_HUDS = ("battle_hud", "battle_time_flag")
 BATTLE_HUD_THRESHOLD = 0.88
 
+# 技能特写 / 必杀演出时整屏被特效盖住，HUD 明明还在，相似度却掉到 0.6x
+# （12-03 03:44 无限讨伐战那张就是 0.683）。这时按「HUD 不见了」判战斗结束，
+# 就会在战斗中途去点下一步、去按返回 —— 后面整条链全崩。
+# 兜底：只看左上角 HUD 那一小块、放低阈值再确认一次。实测非战斗页在同一块
+# 区域最高 0.388，战斗页最低 0.683，中间空得很，0.60 不会误判。
+BATTLE_HUD_SOFT = 0.60
+BATTLE_HUD_ZONE = (0, 0, 700, 220)
+
+# 战斗结束后要连续这么久看不到 HUD 才算真打完（躲开技能演出的短暂遮挡）
+BATTLE_QUIET_HOLD = 6.0
+
 
 # 战斗结算「Result」页的识别信号 + 关闭按钮。这三类活动（异策战、异界战SR、
 # 疾走讨伐战等）打完都停在同一个 Result 页上，[关闭] 按钮位置/皮肤每期可能变，
 # 但「Result」大字和「关闭」二字稳定 —— 和异策战任务里用的是同一套模板。
 # 结算页会把返回键吃掉：不点[关闭]，连按返回也回不到主页 → 后续任务连锁失败。
-RESULT_SIGNALS = ("yice_result_title", "yice_result_close", "yice_close_word")
+RESULT_SIGNALS = ("result_title", "yice_result_title", "yice_result_close", "yice_close_word")
 RESULT_CLOSE_THRESHOLD = 0.86
+
+# 「无限讨伐战」这类活动的结算页是另一套皮肤：整屏「Battle End」大字 + 右下角
+# 一个橙色[关闭]，既没有 Result 标题也没有「关闭」二字的小模板，而且同样吃返回键。
+# 12-03 03:47 就卡在这儿：五轮返回全无效，后面迷宫、PASS 三个任务跟着废。
+BATTLE_END_TITLE = "battle_end_title"
+BATTLE_END_CLOSE = "battle_end_close"
+BATTLE_END_THRESHOLD = 0.88
 
 
 def _result_shown(dev: Device) -> bool:
-    thresholds = {"yice_result_title": 0.88, "yice_result_close": RESULT_CLOSE_THRESHOLD,
+    thresholds = {"result_title": 0.88, "yice_result_title": 0.88,
+                  "yice_result_close": RESULT_CLOSE_THRESHOLD,
                   "yice_close_word": 0.82}
     for tpl in RESULT_SIGNALS:
         if dev.matcher.has(tpl) and dev.exists(tpl, thresholds.get(tpl, 0.86)):
@@ -169,10 +188,12 @@ def close_result_page(dev: Device, rounds: int = 4, settle_wait: float = 6.0) ->
         if not shown:
             break
 
-        # 找到关闭按钮就按它的位置点；三个信号里哪个命中用哪个的位置
+        # 找到关闭按钮就按它的位置点；哪个信号命中用哪个的位置
         m = None
         for tpl, th in (("yice_result_close", RESULT_CLOSE_THRESHOLD),
-                        ("yice_close_word", 0.82)):
+                        ("yice_close_word", 0.80),
+                        (BATTLE_END_CLOSE, 0.85),
+                        ("btn_close_reward", 0.95)):
             if dev.matcher.has(tpl):
                 m = dev.find(tpl, th)
                 if m is not None:
@@ -185,6 +206,43 @@ def close_result_page(dev: Device, rounds: int = 4, settle_wait: float = 6.0) ->
         dev.log.info(f"  关掉战斗结算 Result 页 @({m.cx},{m.cy})")
         dev.tap(m.cx, m.cy)
         dev.wait_stable(timeout=2.5)
+        closed = True
+    return closed
+
+
+def close_battle_end_page(dev: Device, rounds: int = 3, settle_wait: float = 5.0) -> bool:
+    """通用兜底：若停在「Battle End」全屏结算页，点右下角[关闭]关掉它。
+
+    和 close_result_page 是两套皮肤，别合并。「Battle End」页只认标题大字
+    （实测本页 1.000，其余 66 张历史截图最高 0.33），按页面里的橙色[关闭]
+    位置点；认不出按钮就留现场不乱点。返回是否确实关掉过。
+    """
+    if not dev.matcher.has(BATTLE_END_TITLE):
+        return False
+    closed = False
+    for page in range(max(1, rounds)):
+        deadline = time.time() + (settle_wait if page == 0 else 4.0)
+        shown = False
+        while time.time() < deadline:
+            dev.check_cancel()
+            dev.screen(True)
+            if dev.exists(BATTLE_END_TITLE, BATTLE_END_THRESHOLD):
+                shown = True
+                break
+            if is_home(dev):
+                return closed
+            time.sleep(0.5)
+        if not shown:
+            break
+
+        m = dev.find(BATTLE_END_CLOSE, 0.86) or dev.find(BATTLE_END_CLOSE, 0.78)
+        if m is None:
+            dev.dump("battle_end_no_close")
+            dev.log.warning("  认出了 Battle End 结算页但没找到[关闭]按钮（现场在 logs/fails）")
+            break
+        dev.log.info(f"  关掉 Battle End 结算页 @({m.cx},{m.cy})")
+        dev.tap(m.cx, m.cy)
+        dev.wait_stable(timeout=3)
         closed = True
     return closed
 
@@ -219,10 +277,37 @@ def in_battle(dev: Device) -> bool:
     """是否还在战斗里（左上角 WAVE 或 TIME 指示器，两种活动样式都认）。
 
     实测：各自的战斗画面 1.000，结算页/详情页/主页 ≤0.42。
+    必杀演出期间整屏被特效覆盖，会掉到 0.6x —— 这时再用左上角那一小块
+    放宽阈值确认一次，免得把「正在放技能」当成「战斗结束」。
     """
     for tpl in BATTLE_HUDS:
         if dev.matcher.has(tpl) and dev.exists(tpl, BATTLE_HUD_THRESHOLD):
             return True
+    for tpl in BATTLE_HUDS:
+        if dev.matcher.has(tpl) and dev.find(tpl, BATTLE_HUD_SOFT, region=BATTLE_HUD_ZONE):
+            return True
+    return False
+
+
+def battle_over(dev: Device, hold: float = BATTLE_QUIET_HOLD, timeout: float = 600.0) -> bool:
+    """战斗是否真的结束了：必须连续 hold 秒都看不到 HUD 才算。
+
+    单帧判定太脆：技能特写、转场闪白都会让 HUD 消失一两秒，以前一帧没认到
+    就宣布「打完了」，接着在战斗里点下一步/按返回，任务整条链崩掉。
+    这里只要中途 HUD 再出现一次就清零重数。
+    """
+    deadline = time.time() + max(1.0, timeout)
+    quiet_since = None
+    while time.time() < deadline:
+        dev.check_cancel()
+        dev.screen(True)
+        if in_battle(dev):
+            quiet_since = None
+        elif quiet_since is None:
+            quiet_since = time.time()
+        elif time.time() - quiet_since >= hold:
+            return True
+        time.sleep(1.0)
     return False
 
 
@@ -235,12 +320,7 @@ def wait_battle_end(dev: Device, timeout: float = 600.0) -> bool:
     战斗时长从几秒到三五分钟不等（限时战斗、高难度关更久），超时给 10 分钟，
     全程以 HUD 是否消失为准，绝不中途放弃去按返回键（那会卡在战斗里）。
     """
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        dev.check_cancel()
-        if not in_battle(dev):
-            return True
-        time.sleep(1.5)
+    return battle_over(dev, timeout=timeout)
     return not in_battle(dev)
 
 
@@ -286,6 +366,8 @@ def ensure_home(dev: Device, tries: int = 5, grace: float = 10.0) -> bool:
     # 战斗结算页会吃掉返回键：不点[关闭]，后面点首页/按返回都没用。
     # 先在这里兜底关掉（录制任务打完战斗停在结算页时就靠它）。
     close_result_page(dev)
+    # 「Battle End」是另一套皮肤的结算页（无限讨伐战这类），同样吃返回键
+    close_battle_end_page(dev)
     # 救援战「报酬一览」是模态面板，点偏[关闭]后会留着盖住主页 → 同样兜底关掉
     close_reward_page(dev)
 
@@ -294,6 +376,11 @@ def ensure_home(dev: Device, tries: int = 5, grace: float = 10.0) -> bool:
         dev.check_cancel()
         if is_home(dev):
             return True
+        # 半路又进了战斗（录制任务触发的那种）→ 等打完再走，别在战斗里按返回
+        if in_battle(dev):
+            dev.log.info("  又在战斗中，等打完再回主页")
+            wait_battle_end(dev)
+            continue
         # 半路又冒出召唤结果页（抽卡流程没走完）→ 先关它，比按返回键可靠
         if close_summon_result(dev):
             _settle(dev, 3)
@@ -304,6 +391,10 @@ def ensure_home(dev: Device, tries: int = 5, grace: float = 10.0) -> bool:
             continue
         # 结算页可能在返回过程中才渲染出来 → 关掉它再继续
         if close_result_page(dev, settle_wait=3):
+            _settle(dev, 3)
+            continue
+        # Battle End 结算页同理（换成标题大字皮肤的那种）
+        if close_battle_end_page(dev, settle_wait=3):
             _settle(dev, 3)
             continue
         # 报酬一览面板可能被动画留着 → 关掉再继续

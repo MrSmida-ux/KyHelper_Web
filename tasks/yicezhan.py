@@ -50,11 +50,19 @@ LIST_TITLE = "yice_list_title"  # 旧标题模板（「异策战」），活动�
 RANK = "yice_rank"              # 右上角「排行榜」按钮：活动页通用锚点，每期都在
 BATTLE = "yice_battle"          # 战斗左上角 TIME 计时器
 RESULT_TITLE = "yice_result_title"
+# 绿色「Result」大字的紧凑裁剪（12-03 从实际结算页裁的）。旧的 yice_result_title
+# 是整块连背景一起截的，活动换背景后只剩 0.62~0.74，认不出结算页 →
+# close_results 白等 45 秒、skip_once 白等 15 秒，一次 SKIP 就多花一分钟。
+RESULT_TITLE_TIGHT = "result_title"
 RESULT_CLOSE = "yice_result_close"
 # 只含「关闭」二字的小模板：比整块金色按钮皮肤稳定得多。
 # 活动每期换皮（按钮底色/形状会变）时，整块 yice_result_close 可能认不出，
 # 但「关闭」这两个字每期都在。全屏找它的位置来点，不受皮肤/位置变化影响。
 CLOSE_WORD = "yice_close_word"
+# 橙色大 [关闭] 整块按钮（无限讨伐战 Battle End 那套皮肤的同一个按钮）。
+# 结算页换皮后 yice_result_close 认不出时的第二备选。
+CLOSE_BTN_BIG = "battle_end_close"
+CLOSE_BTN_REWARD = "btn_close_reward"
 # 次数用完还点 [SKIP]/[挑战]，游戏会弹「购买挑战次数」（晶石×50）。**绝不能买**。
 BUY_DIALOG = "dlg_buy_attempts"
 BUY_CANCEL = "btn_buy_cancel"
@@ -66,7 +74,7 @@ NEEDS = [
     "btn_limited_time", "btn_yice",
     RANK, LIST_TITLE, BADGE, DETAIL, SKIP, BATTLE,
     "title_party", "btn_challenge", "btn_close_detail",
-    RESULT_TITLE, RESULT_CLOSE, CLOSE_WORD, BUY_DIALOG, BUY_CANCEL,
+    RESULT_TITLE, RESULT_TITLE_TIGHT, RESULT_CLOSE, CLOSE_WORD, BUY_DIALOG, BUY_CANCEL,
 ]
 
 
@@ -137,29 +145,38 @@ def _in_battle(dev: Device) -> bool:
 
 
 def _result_shown(dev: Device) -> bool:
-    """是不是停在结算页。三种信号任一命中即可 —— 每期换皮/换位置都不能只靠一个：
+    """是不是停在结算页。任一信号命中即可 —— 每期换皮/换位置都不能只靠一个：
 
-    · Result 大字（半透明浮层时会暗到 0.59，阈值只能放 0.88）
+    · Result 大字（整块老模板：半透明浮层时会暗到 0.59，阈值只能放 0.88）
+    · Result 大字（紧凑裁剪版：12-03 实测结算页 1.00 / 0.96，其它页面 0）
     · 整块 [关闭] 按钮（本期皮肤 1.00，换皮后可能掉）
     · 只含「关闭」二字的小模板（**每期都在、位置随便变**，最可靠）
     """
     dev.screen(True)
-    return (dev.exists(RESULT_TITLE, 0.88)
+    # 注意「关闭」二字只当**确认**用、阈值给高（0.88）：新的紧凑模板在结算页是
+    # 1.000，但别的地方也常出现「关闭」字样，放宽到 0.82 会把普通页面当结算页。
+    return (dev.exists(RESULT_TITLE_TIGHT, 0.88)
+            or dev.exists(RESULT_TITLE, 0.88)
             or dev.exists(RESULT_CLOSE, 0.86)
-            or dev.exists(CLOSE_WORD, 0.82))
+            or dev.exists(CLOSE_WORD, 0.88))
 
 
 def _find_close(dev: Device):
     """在结算页上找 [关闭] 的位置，供点击用。
 
     优先用整块按钮模板（点最正中）；认不出就用「关闭」文字模板 —— 文字每期不变，
-    且 Match 自带位置，页脚换位置也能点准。两个都没有返回 None。
+    且 Match 自带位置，页脚换位置也能点准。12-03 起再补两个换皮备选：
+    橙色大按钮、领奖面板的按钮。全都认不出才返回 None。
     """
     dev.screen(True)
-    m = dev.find(RESULT_CLOSE, 0.86)
-    if m is None:
-        m = dev.find(CLOSE_WORD, 0.82)
-    return m
+    for tpl, th in ((RESULT_CLOSE, 0.86), (CLOSE_WORD, 0.80),
+                    (CLOSE_BTN_BIG, 0.85), (CLOSE_BTN_REWARD, 0.95)):
+        if not dev.matcher.has(tpl):
+            continue
+        m = dev.find(tpl, th)
+        if m is not None:
+            return m
+    return None
 
 
 def _badge(dev: Device):
