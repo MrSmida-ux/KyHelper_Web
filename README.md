@@ -10,7 +10,7 @@
 - 更新：免安装版自带版本检查，面板顶栏点版本号即可下载换包重启
 - 登录：请看第三节，作者本人使用的是方式3，开战前记得选好配队，或者把最强编队放在第1页第1个位置
   
-> **不想装 Python？** 下 [**v1.2.6 免安装版**](https://github.com/MrSmida-ux/KyHelper_Web/releases/latest)
+> **不想装 Python？** 下 [**v1.2.7 免安装版**](https://github.com/MrSmida-ux/KyHelper_Web/releases/latest)
 > （Windows x64，zip 约 71 MB）：解压后双击 `KyHelper_Web.exe` 就能跑，
 > 运行时和 opencv/numpy 都打包在 `_internal/` 里，只需要本机装有 Chrome 或 Edge。
 > 想改代码或自己加模板，再按下面的源码方式跑。
@@ -327,7 +327,7 @@ python build.py --zip        # → release/KyHelper_Web/ 和 release/KyHelper_We
 ### 自动更新（`core/update.py`）
 
 面板顶栏右侧显示当前版本（就是同目录 `VERSION` 的值）。程序启动后隔几个小时
-去 GitHub 查一次最新 Release，有新版就变成 `v1.2.5 → v1.2.6` 并高亮，点它：
+去 GitHub 查一次最新 Release，有新版就变成 `v1.2.6 → v1.2.7` 并高亮，点它：
 
 1. **下载**：挑 Release 里名字带 `win` 的 zip（附件改名也能认，退到任意 zip；
    只有源码包就不提供更新）。下载中面板显示百分比，日志在 `logs/update.log`；
@@ -341,6 +341,26 @@ python build.py --zip        # → release/KyHelper_Web/ 和 release/KyHelper_We
 
 只换程序本体，**不碰** `config.yaml`、`assets/templates/`、`tasks/`、`logs/`、
 `chrome-data/`（登录态）。新版新增的模板由 `ensure_layout` 在下次启动时补出来。
+
+### 模板 / 任务热更新（`core/hotupdate.py`）
+
+改两个模板、补一步录制任务，不值得让所有人重下 72 MB 整包再重启一次。所以另开
+一条轻量通道：只同步 `assets/templates/` 和 `tasks/recipes/`。
+
+- **怎么算差异**：拉一次 GitHub 的 git tree（一个请求拿到全仓库每个文件的 blob
+  sha），和本地文件的 sha 逐个比；差几个就只下几个（`raw.githubusercontent.com`），
+  一个模板几十 KB。
+- **何时跑**：启动 12 秒后一次，之后每 6 小时一次，只在**没在跑任务**时动手。
+  也可以直接点面板顶栏版本号 →「同步任务/模板」立刻同步。
+- **不用重启**：覆盖的是 exe 同级目录里那份（`ensure_layout` 早就把它放到可写
+  位置了）。模板按 mtime 自动重载，任务列表同步完立刻重新加载。
+- **不会覆盖你的东西**：本地有 `tasks/.content-state.json` 记着「上次写进去的是
+  哪一版」。你改过的文件（sha 变了）会跳过、日志里说一句；你自己删掉的不会
+  被塞回来；只有没动过的旧版本才会被更新。覆盖前还会在
+  `update/content-backup/<时间>/` 留一份原件。
+- `config.yaml` 里 `update.content: false` 可以关掉这条通道。
+
+私有仓库时 tree 接口 404，这里同样只记一句、静默跳过。
 
 仓库私有或改名时 GitHub API 返回 404，这里只记一句「暂不可访问」然后跳过，
 不影响任何功能；等仓库重新 public 下一次轮询自然就通了。fork 的人改

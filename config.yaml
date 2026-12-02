@@ -126,6 +126,9 @@ update:
   repo: "MrSmida-ux/KyHelper_Web"
   # 每隔多少小时查一次（只在程序开着的时候查）
   interval_hours: 6
+  # 模板 / 录制任务的「热更新」：只拉改过的那几个文件（几十 KB），
+  # 覆盖到可写目录就生效，不用重下整包、不用重启。关掉就只走整包更新。
+  content: true
 
 logging:
   level: "INFO"

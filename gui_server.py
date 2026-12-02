@@ -43,7 +43,7 @@ import numpy as np
 ROOT_FILE = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT_FILE))
 
-from core import Cancelled, NotFound, bootstrap, chrome_profile, paths, recipe, update  # noqa: E402
+from core import Cancelled, NotFound, bootstrap, chrome_profile, hotupdate, paths, recipe, update  # noqa: E402
 from core.log import save_shot, setup  # noqa: E402
 from core.recorder import Recording  # noqa: E402
 from tasks import load_jobs, run_jobs, save_order  # noqa: E402
@@ -155,6 +155,17 @@ class Session:
             interval_hours=float(up.get("interval_hours") or 6),
         )
         self.updater.start()
+
+        # 内容热更新：只拉改过的模板/录制任务（几十 KB），不换 exe、不重启。
+        # 这条通道失败不能影响任何东西，所以全程 try 包住、只记日志。
+        self.content = hotupdate.ContentSync(
+            ROOT, self.log,
+            repo=str(up.get("repo") or update.DEFAULT_REPO),
+            enabled=bool(up.get("check", True)) and bool(up.get("content", True)),
+        )
+        self._content_thread = threading.Thread(target=self._content_loop,
+                                                name="content-sync", daemon=True)
+        self._content_thread.start()
 
         self.game, self.cap, self.matcher, self.dev = bootstrap.build(self.cfg, ROOT, self.log)
         self.dev.cancel_event = threading.Event()
@@ -642,6 +653,24 @@ class Session:
         except Exception as e:                     # 语法错/导入错都别炸面板
             self.log.warning(f"  任务模块重载失败（继续用启动时那份）：{e}")
 
+    def _content_loop(self) -> None:
+        """内容热更新的后台节拍：启动后等一会儿跑一次，之后每 6 小时一次。
+
+        只在**没在跑任务**的时候动手：模板文件正在被读的时候替换，凑巧撞上
+        半张图会很隐蔽。信号量不用加，`running` 已经够粗。
+        """
+        time.sleep(12)
+        while True:
+            try:
+                if not self.running:
+                    res = self.content.sync()
+                    if res.get("applied"):
+                        self.reload()          # 刷新任务列表，新 yaml 立刻可见
+                        self._notify(f"已热更新 {res['applied']} 个模板/任务")
+            except Exception as e:
+                self.log.debug(f"内容同步跳过：{type(e).__name__}: {e}")
+            time.sleep(6 * 3600)
+
     def _notify(self, msg: str) -> None:
         now = time.time()
         if self.alert["msg"] == msg and now - self.alert["ts"] < 8:
@@ -748,6 +777,7 @@ class Session:
             # ---- 版本 / 自动更新 ----
             "version": self.updater.info.get("current") or "",
             "update": self.updater.snapshot(),
+            "content": self.content.snapshot(),
         }
 
     def select(self, keys: list[str]) -> dict:
@@ -1218,6 +1248,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"ok": True, "update": s.updater.check_now()})
             if u.path == "/api/update/apply":
                 return self._json(s.updater.apply_async())
+
+            # ---- 内容热更新（模板 / 录制任务，不换 exe）----
+            if u.path == "/api/content/check":
+                return self._json({"ok": True, "content": s.content.check()})
+            if u.path == "/api/content/sync":
+                if s.running:
+                    return self._json({"ok": False, "hint": "正在跑任务，等这轮跑完再同步"})
+                res = s.content.sync()
+                if res.get("applied"):
+                    s.reload()
+                return self._json({"ok": bool(res.get("ok")), "content": res,
+                                   "hint": res.get("hint") or ""})
 
             # ---- 录制 ----
             if u.path == "/api/rec/start":

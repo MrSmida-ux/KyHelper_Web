@@ -664,6 +664,7 @@ function applyState(st) {
   else if (st.screen) S.screen = st.screen;
   if (st.game) $('gameName').textContent = st.game;
   if (st.update) renderUpdate(st.update);
+  if (st.content) renderContent(st.content);
 
   // 任务跑的时候喊话（清单刷不出战、BP 不足、BOSS 被抢…）要让人看见，
   // 不能只躺在下面的日志里。按 ts 判断是不是新的，避免每次轮询重弹；
@@ -1237,6 +1238,40 @@ function renderUpdate(u) {
   if (u.notes) notes.textContent = u.notes;
 }
 
+// 内容热更新：模板和录制任务单独一条通道，几十 KB，不换 exe、不重启。
+function renderContent(c) {
+  S.content = c || null;
+  const el = $('updContent');
+  if (!el) return;
+  if (!c || !c.enabled) { el.hidden = true; return; }
+  const n = c.count || 0;
+  el.hidden = false;
+  if (!c.ok) el.textContent = '模板/任务：' + (c.hint || '检查失败（不影响使用）');
+  else if (n) el.textContent = `模板/任务有 ${n} 个可热更新（不用重装，点右边「同步任务/模板」）`;
+  else el.textContent = '模板/任务已是最新';
+}
+
+async function syncContent() {
+  const btn = $('updSync');
+  btn.disabled = true;
+  $('updContent').hidden = false;
+  $('updContent').textContent = '正在同步模板/任务…';
+  try {
+    const r = await api('/api/content/sync', {});
+    const c = r.content || {};
+    if (r.ok) {
+      toast(c.applied ? `已热更新 ${c.applied} 个模板/任务，不用重启` : '模板/任务已是最新', false, 3200);
+    } else {
+      toast(r.hint || '同步失败', true, 5000);
+    }
+    renderContent(c);
+  } catch (e) {
+    toast('同步失败：' + e.message, true, 5000);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 async function checkUpdate(manual) {
   const btn = $('updCheck');
   btn.disabled = true;
@@ -1316,6 +1351,7 @@ $('btnVer').onclick = openUpdDlg;
 $('updClose').onclick = () => { $('updDlg').hidden = true; };
 $('updDlg').onclick = (e) => { if (e.target === $('updDlg')) $('updDlg').hidden = true; };
 $('updCheck').onclick = () => checkUpdate(true);
+$('updSync').onclick = () => syncContent();
 $('updApply').onclick = applyUpdate;
 $('updPage').onclick = () => {
   const u = S.update || {};

@@ -18,3 +18,6 @@ build/
 release/
 # 自动更新下载的压缩包/解压目录/旧版备份
 update/
+
+# 内容热更新的本地基线（记着「上次写进去的是哪一版」，每台机器不一样）
+tasks/.content-state.json
