@@ -31,15 +31,24 @@ TAB_PALADIN = "tab_paladin"      # 主页底部「圣骑士」
 BADGE = "gift_badge"             # 卡片右上角的粉色感叹号（列表里 36px，得分 0.98）
 BOND_TAB = "tab_bond"            # 详情页最右边「羁绊」页签（未选中态）
 CANDY = "gift_item_candy"        # 礼物列表最左边的糖果
-BTN_OK = "gift_btn_ok"           # 弹窗「确定」
+BTN_OK = "gift_btn_ok"           # 弹窗「确定」（橙色款：选数量那一层）
+BTN_OK2 = "gift_btn_ok2"         # 弹窗「确定」（米金款：「羁绊+1」结果提示那一层）
 BTN_MIN = "gift_btn_min"         # 数量 MIN
 BTN_PLUS = "gift_btn_plus"       # 数量 +
 
-NEEDS = [TAB_PALADIN, BADGE, BOND_TAB, CANDY, BTN_OK, BTN_MIN, BTN_PLUS, "tab_home"]
+# 两套「确定」按钮长得不一样，要都认：12-03 起点完确定会再弹一层「羁绊+1」，
+# 那一层的按钮是米金色的，旧模板（橙色款）在它上面只有 0.84，够不到 0.90 ——
+# 于是脚本以为弹窗已经关了，实际还压着礼物列表，等 12 秒也等不到糖果，
+# 连续两天报「送礼没成功」。模板是从 logs/fails/042400_gift_not_closed.png 裁的。
+OK_NAMES = (BTN_OK, BTN_OK2)
+
+NEEDS = [TAB_PALADIN, BADGE, BOND_TAB, CANDY, BTN_OK, BTN_OK2, BTN_MIN, BTN_PLUS, "tab_home"]
 
 # ---------------------------------------------------------------- 固定位置
 MAX_TRIES = 6                    # 最多试几个角色（用户定的）
-CARD_DX, CARD_DY = -115, 115     # 感叹号 → 卡片中心
+# 感叹号 → 卡片中心的偏移。跟着「显示」按钮切的图标大小变：大图标卡片大、
+# 小图标卡片小，固定一个偏移在小图标模式下会点到隔壁卡，所以同一张卡按顺序试。
+CARD_OFFSETS = [(-115, 115), (-85, 95), (-150, 140)]
 ARROW_PT = (2445, 695)           # 详情页右侧「›」= 下一个角色
 BOND_PT = (2324, 62)             # 羁绊页签（模板没命中时的兜底坐标）
 
@@ -50,7 +59,7 @@ NAV_BAR = (0, 1210, 2560, 230)       # 底部导航条整排：圣骑士只在�
 BOND_BOX = (2100, 10, 460, 110)      # 页签行最右边那一段
 GIFT_BOX = (1000, 740, 1300, 260)    # 礼物列表那一行
 PANEL_BOX = (400, 60, 1700, 460)     # 右侧信息面板（判断有没有换角色用）
-OK_BOX = (600, 1050, 1400, 380)      # 弹窗底部按钮区
+OK_BOX = (600, 960, 1400, 470)   # 弹窗底部按钮区（米金款「确定」中心在 y≈1055，上边界留够）
 NUM_BOX = (700, 620, 1200, 220)      # 弹窗里的数量调节条
 
 
@@ -79,12 +88,40 @@ def _wait_for(dev: Device, name: str, box, threshold: float, timeout: float):
     return None
 
 
-def _wait_gone(dev: Device, name: str, box, threshold: float, timeout: float) -> bool:
-    """等某个模板从区域里消失（弹窗关掉）。"""
+def _find_ok(dev: Device, threshold: float = 0.90):
+    """弹窗的[确定]，两套皮肤都认（橙色款 / 米金款）。
+
+    为什么不能只认一套：选数量那一层是橙色按钮，点完它还会再弹一层「羁绊+1」
+    结果提示，按钮换成了米金色。旧代码只认橙色模板，在结果提示上只有 0.84，
+    于是把「弹窗还开着」误判成「已经关了」，接着等糖果列表 —— 等不到，报
+    「送礼没成功」并跳过整轮（12-03、12-04 两天都是这样）。
+    """
+    for name in OK_NAMES:
+        if not dev.matcher.has(name):
+            continue
+        m = _find(dev, name, OK_BOX, threshold)
+        if m is not None:
+            return m
+    return None
+
+
+def _wait_ok(dev: Device, timeout: float):
     deadline = time.time() + timeout
     while time.time() < deadline:
         dev.check_cancel()
-        if _find(dev, name, box, threshold) is None:
+        m = _find_ok(dev)
+        if m is not None:
+            return m
+        time.sleep(0.3)
+    return None
+
+
+def _wait_ok_gone(dev: Device, timeout: float) -> bool:
+    """两套[确定]都看不见了才算弹窗真的关掉。"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        dev.check_cancel()
+        if _find_ok(dev) is None:
             return True
         time.sleep(0.3)
     return False
@@ -143,9 +180,9 @@ def _ensure_bond_tab(dev: Device) -> bool:
 
 # ---------------------------------------------------------------- 送礼
 def _send_candy(dev: Device, m) -> bool:
-    """点糖果 → 「赠送礼物」弹窗 → 确定 → 等礼物列表回来。"""
+    """点糖果 → 「赠送礼物」弹窗 → 确定 →（可能再一层「羁绊+1」）→ 等礼物列表回来。"""
     dev.tap(m.cx, m.cy)
-    ok = _wait_for(dev, BTN_OK, OK_BOX, 0.90, 8)
+    ok = _wait_ok(dev, 8)
     if ok is None:
         dev.dump("gift_no_dialog")
         dev.log.warning("  点了糖果但没弹出「赠送礼物」（现场截图在 logs/shots）")
@@ -154,18 +191,20 @@ def _send_candy(dev: Device, m) -> bool:
     dev.tap(ok.cx, ok.cy)
     # 先确认弹窗真的关掉了，再判「礼物列表回来了」。弹窗就压在礼物列表上面，
     # 弹窗没关就去找糖果，会在半透明遮罩底下命中一个「假回来」，白高兴。
-    closed = _wait_gone(dev, BTN_OK, OK_BOX, 0.90, 6)
+    closed = _wait_ok_gone(dev, 5)
     if not closed:
-        dev.log.info("  弹窗没关掉，把数量从 MIN 调到 1 再确定")
+        # 点完确定又冒一层「羁绊+1」结果提示是现在的常态（按钮换成米金款），
+        # 直接再点一次就行；如果这次是数量没调对，顺手把 MIN / + 也点一遍。
+        dev.log.info("  还有一层[确定]（多半是「羁绊+1」结果提示），再点一次")
         for name in (BTN_MIN, BTN_PLUS):
             b = _find(dev, name, NUM_BOX, 0.90)
             if b is not None:
                 dev.tap(b.cx, b.cy)
                 time.sleep(0.45)
-        b = _find(dev, BTN_OK, OK_BOX, 0.90)
+        b = _find_ok(dev)
         if b is not None:
             dev.tap(b.cx, b.cy)
-        closed = _wait_gone(dev, BTN_OK, OK_BOX, 0.90, 8)
+        closed = _wait_ok_gone(dev, 8)
     if not closed:
         dev.dump("gift_dialog_stuck")
         dev.log.warning("  点了确定但弹窗没关（现场截图在 logs/shots）")
@@ -220,13 +259,17 @@ def job_paladin_gift(dev: Device) -> None:
     # 横幅压着，按下去没反应 —— 那就还停在列表上，换下一张再试。
     entered = False
     for b in cards[:4]:
-        dev.log.info(f"  点带感叹号的角色 @({b.cx},{b.cy})")
-        dev.tap(b.cx + CARD_DX, b.cy + CARD_DY)
-        dev.wait_stable(timeout=8)
-        if not _scan(dev):          # 列表上的感叹号都看不到了 = 已经进详情页
-            entered = True
+        for dx, dy in CARD_OFFSETS:
+            dev.log.info(f"  点带感叹号的角色 @({b.cx},{b.cy}) 偏移({dx},{dy})")
+            dev.tap(b.cx + dx, b.cy + dy)
+            dev.wait_stable(timeout=8)
+            if not _scan(dev):          # 列表上的感叹号都看不到了 = 已经进详情页
+                entered = True
+                break
+            dev.log.warning("  这一下没进去（偏移不对？），换个偏移再点")
+        if entered:
             break
-        dev.log.warning("  点了卡片还停在列表上，换一张")
+        dev.log.warning("  这张卡几个偏移都点不动，换一张")
     if not entered:
         raise NotFound("点了几张角色卡片都没能进到详情页")
 
