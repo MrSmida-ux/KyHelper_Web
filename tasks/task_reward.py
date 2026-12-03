@@ -15,7 +15,7 @@ from __future__ import annotations
 import time
 
 from core.device import Device, NotFound
-from core.flows import ensure_home
+from core.flows import GIFT_OKS, ensure_home
 
 # 进任务页：底部导航的「任务」入口（第一张录制模板就是它）
 TASK_ENTRY = "rec_任务奖励领取_01"
@@ -25,12 +25,10 @@ CLAIM_BTNS = ("rec_任务奖励领取_02", "rec_任务奖励领取_04")
 CONFIRM_BTNS = ("rec_任务奖励领取_03", "rec_任务奖励领取_05")
 # 亮态/灰显的分界：亮 0.96~1.00，灰 0.79~0.80
 CLAIM_TH = 0.90
-# 「礼物 / 已领取下列物品」弹窗的确认（有些批次领完会弹这个）
-GIFT_OK_BTNS = ("btn_gift_confirm", "btn_mail_reward_ok", "gift_result_ok")
 # 保险丝：真要一天领几十批也不该，超过就停，避免按钮识别抽风时死循环
 MAX_BATCHES = 12
 
-NEEDS = [TASK_ENTRY, *CLAIM_BTNS, *CONFIRM_BTNS, "btn_gift_confirm"]
+NEEDS = [TASK_ENTRY, *CLAIM_BTNS, *CONFIRM_BTNS, "title_gift", *GIFT_OKS]
 
 
 def _claim_point(dev: Device):
@@ -46,32 +44,42 @@ def _claim_point(dev: Device):
     return best
 
 
-def _clear_confirm(dev: Device) -> bool:
-    """点掉领取后的确认弹窗。返回这一批是否见到了确认框。
+def _find_confirm(dev: Device):
+    """扫一遍画面上的确认键：任务页自己的 03/05 + 礼物弹窗那几套。"""
+    dev.screen(True)
+    for name in CONFIRM_BTNS + GIFT_OKS:
+        if not dev.matcher.has(name):
+            continue
+        m = dev.matcher.find(dev.screen(), name, 0.88)
+        if m is not None:
+            return name, int(m.cx), int(m.cy)
+    return None
 
-    确认框有几种样式：任务页自己的「确认」(03/05)，或通用的「礼物/已领取」
-    弹窗确认。见到就点、点完取新帧再看，直到没有为止（最多几轮防死循环）。
+
+def _clear_confirm(dev: Device, wait: float = 4.0) -> bool:
+    """点掉领取后的确认弹窗，直到画面上一个都不剩。返回这一批是否见到过确认框。
+
+    关键是「等」：领奖要过服务器，弹窗往往比点击晚一两秒才渲染出来。
+    旧实现扫一眼没有就直接返回（`if hit is None: return`），弹窗正好漏过去，
+    之后按返回全被这个模态框吃掉 —— 2026-12-04 任务奖励领取就卡在这儿，
+    连按 5 次返回回不了主页，屏幕停在「已领取下列物品」上。
     """
     seen = False
-    for _ in range(4):
+    t0 = time.time()
+    while True:
         dev.check_cancel()
-        dev.screen(True)
-        hit = None
-        for name in CONFIRM_BTNS + GIFT_OK_BTNS:
-            if not dev.matcher.has(name):
-                continue
-            m = dev.matcher.find(dev.screen(), name, 0.88)
-            if m is not None:
-                hit = (name, int(m.cx), int(m.cy))
-                break
+        hit = _find_confirm(dev)
         if hit is None:
-            return seen
+            # 还没见过：最多等到 wait 秒；见过了：再多看 1.2 秒，防第二层
+            if time.time() - t0 >= (wait if not seen else 1.2):
+                return seen
+            time.sleep(0.5)
+            continue
         name, x, y = hit
         dev.log.info(f"  确认领取 [{name}] @({x},{y})")
         dev.tap(x, y)
         seen = True
         dev.wait_stable(timeout=2.0)
-    return seen
 
 
 def job_task_reward(dev: Device) -> None:

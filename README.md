@@ -10,7 +10,7 @@
 - 更新：免安装版自带版本检查，面板顶栏点版本号即可下载换包重启
 - 登录：请看第三节，作者本人使用的是方式3，开战前记得选好配队，或者把最强编队放在第1页第1个位置
   
-> **不想装 Python？** 下 [**v1.2.8 免安装版**](https://github.com/MrSmida-ux/KyHelper_Web/releases/latest)
+> **不想装 Python？** 下 [**v1.2.9 免安装版**](https://github.com/MrSmida-ux/KyHelper_Web/releases/latest)
 > （Windows x64，zip 约 71 MB）：解压后双击 `KyHelper_Web.exe` 就能跑，
 > 运行时和 opencv/numpy 都打包在 `_internal/` 里，只需要本机装有 Chrome 或 Edge。
 > 想改代码或自己加模板，再按下面的源码方式跑。
@@ -445,6 +445,7 @@ update:
 | 无限讨伐战 / 战斗任务卡在「Battle End」页，连按返回也出不来 | 1.2.8 修了：点完「挑战」到进战斗之间有十几秒加载转场，屏幕本来就没有战斗 HUD，旧判定数满 6 秒「安静」就以为打完了，于是在战斗里点关闭、按返回。现在要先连续两帧认到 HUD 才算真的开打，再等它消失；SKIP 出来的半透明结算浮层也会被 `ensure_home` 认出来关掉 |
 | 版本号点开说「仓库暂不可访问」 | 仓库私有或改名了，检查被跳过。等它重新 public 就会通；fork 的话把 `update.repo` 改成你的地址 |
 | 更新后没重启起来 / 想退回旧版 | 先看 `logs/update.log`；旧版完整备份在 `update/backup/`，把里面的 `KyHelper_Web.exe` 和 `_internal/` 挪回上一级即可 |
+| 领完 PASS / 任务奖励，屏幕停在「礼物 · 已领取下列物品」上，后面连按返回也回不了主页 | 1.2.9 修了：这个弹窗是**模态**的，盖住主页锚点和底部导航，返回键关不掉。它比点击晚一两秒才渲染，旧逻辑扫一眼没有就判「没弹」，于是漏过去、后面全卡住。现在 `_clear_confirm` 会先等最多 4 秒再判，`ensure_home` 里也加了 `close_gift_popup` 兜底（认绿标题条 + 底部确认，有几层点几层），录制脚本可以用新步骤 `gift_ok` |
 
 运行日志和失败现场在 `logs/`（失败截图在 `logs/fails/`），出问题先看这两处。
 

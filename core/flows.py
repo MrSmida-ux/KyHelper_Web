@@ -278,6 +278,71 @@ def close_reward_page(dev: Device, rounds: int = 3) -> bool:
     return closed
 
 
+# ---- 「礼物」模态弹窗 ------------------------------------------------------
+# 领奖（PASS / 每日任务 / 邮件）和赠送礼物都会弹这个框：绿标题条 + 底部一颗[确认]。
+# 它是模态的 —— 盖住主页锚点和底部导航，返回键关不掉，不点掉后面的任务全连锁失败
+# （2026-12-04 就卡在这：领完任务奖励弹出「已领取下列物品」，脚本没认出来，
+#   连着按了 5 次返回都回不了主页）。
+GIFT_TITLE = "title_gift"        # 「礼物 / 已领取下列物品」的绿标题条（市场任务也在用同一张）
+# 0.96：这张图在领奖弹窗上 0.996，「赠送礼物」弹窗只有 0.695、别的页面 ≤0.43。
+# 故意不认「赠送礼物」—— 那颗按钮是送礼，不能当「领取」误点（送礼有 paladin.py 自己的流程）。
+GIFT_TITLE_TH = 0.96
+# 底部确认键有好几种皮肤，按可靠度排。实测在这张弹窗上都 ≥0.99。
+# 刻意不收 0.84 的橙色款（gift_btn_ok）和米金款（gift_btn_ok2）—— 那是送礼/羁绊弹窗的，
+# 标题都过不了上面那道门，收进来只会误点。
+GIFT_OKS = ("btn_gift_confirm", "btn_mail_reward_ok", "btn_gift_ok_relic",
+            "rec_任务奖励领取_03", "rec_任务奖励领取_05", "rec_领取pass奖励_02")
+GIFT_OK_TH = 0.90
+
+
+def gift_popup_up(dev: Device, wait: float = 0.0) -> bool:
+    """画面上有没有「礼物」弹窗。wait>0 时最多等这么多秒（领奖弹窗会晚一两秒才渲染）。"""
+    if not dev.matcher.has(GIFT_TITLE):
+        return False
+    end = time.time() + max(0.0, wait)
+    while True:
+        dev.check_cancel()
+        dev.screen(True)
+        if dev.find(GIFT_TITLE, GIFT_TITLE_TH) is not None:
+            return True
+        if time.time() >= end:
+            return False
+        time.sleep(0.4)
+
+
+def close_gift_popup(dev: Device, rounds: int = 3, wait: float = 0.0) -> bool:
+    """关掉「礼物」弹窗，直到它真的消失，返回是否点过。
+
+    两件事要照顾：
+    · 领奖类弹窗常在请求回来之后才渲染（实测晚 1~2 秒），第一次得等它出现，
+      不能扫一眼没有就判「没弹」—— 那正是这次卡住的原因；
+    · 赠送类有两层（选数量 → 「羁绊+1」），点完还要再看一眼。
+    """
+    if not dev.matcher.has(GIFT_TITLE):
+        return False
+    closed = False
+    for i in range(max(1, rounds)):
+        if not gift_popup_up(dev, wait if i == 0 else 1.0):
+            break
+        hit = None
+        for name in GIFT_OKS:
+            if not dev.matcher.has(name):
+                continue
+            m = dev.find(name, GIFT_OK_TH)
+            if m is not None:
+                hit = (name, int(m.cx), int(m.cy))
+                break
+        if hit is None:
+            dev.log.warning("  有「礼物」弹窗，但没认出底部的确认键")
+            break
+        name, x, y = hit
+        dev.log.info(f"  关掉礼物弹窗 [{name}] @({x},{y})")
+        dev.tap(x, y)
+        closed = True
+        dev.wait_stable(timeout=2.5)
+    return closed
+
+
 def in_battle(dev: Device) -> bool:
     """是否还在战斗里（左上角 WAVE 或 TIME 指示器，两种活动样式都认）。
 
@@ -390,6 +455,8 @@ def ensure_home(dev: Device, tries: int = 5, grace: float = 10.0) -> bool:
     close_battle_end_page(dev, title_th=0.78)
     # 救援战「报酬一览」是模态面板，点偏[关闭]后会留着盖住主页 → 同样兜底关掉
     close_reward_page(dev)
+    # 领奖 / 送礼的「礼物」弹窗同理，而且它最常见（PASS、每日任务、邮件都弹它）
+    close_gift_popup(dev)
 
     tab = str(dev.cfg.get("game", {}).get("home_tab", "tab_home"))
     for i in range(max(1, tries)):
@@ -419,6 +486,10 @@ def ensure_home(dev: Device, tries: int = 5, grace: float = 10.0) -> bool:
             continue
         # 报酬一览面板可能被动画留着 → 关掉再继续
         if close_reward_page(dev):
+            _settle(dev, 3)
+            continue
+        # 「礼物」弹窗（领奖 / 送礼）晚一两秒才渲染，返回途中才冒出来是常事
+        if close_gift_popup(dev, wait=2.0):
             _settle(dev, 3)
             continue
         # 底部导航亮着（节点地图、关卡列表、遗迹页等大多数页面都有）→ 直接点「首页」

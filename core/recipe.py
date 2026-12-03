@@ -53,6 +53,9 @@
                              区域内红色像素占比够不够 —— 专门用来判断
                              「图标上有没有红色数字角标」。角标里的数字会变，
                              做模板只认得出某一个数字，看颜色才稳。
+    gift_ok                  关掉「礼物 / 已领取下列物品」模态弹窗（点底部确认，
+                             有几层点几层）。领奖类弹窗比点击晚一两秒才渲染，
+                             所以默认先等 3 秒；wait / rounds 可调。
     note: 文字                            往日志里写一行
 
   通用可选参数（任何步骤都能加）
@@ -462,6 +465,16 @@ def _exec_one(dev: Device, st: Step, log, head: str, depth: int) -> None:
         log.info(f"{head} 红色占比 {ratio * 100:.1f}%（门槛 {need * 100:.0f}%）→ "
                  f"{'有红点' if hit else '没红点'}")
         exec_steps(dev, parse_steps(a.get("then" if hit else "else", [])), log, depth + 1)
+        return
+
+    if op == "gift_ok":
+        # 领完奖 / 送完礼弹的「礼物」模态框。它是模态的：盖住主页锚点和底部导航，
+        # 返回键关不掉 —— 不点掉，这个任务和后面所有任务都会卡住。
+        # 领奖弹窗比点击晚一两秒才渲染，所以先等（wait，默认 3 秒）。
+        waited = float(a.get("wait", 3.0) or 0)
+        closed = flows.close_gift_popup(dev, rounds=int(a.get("rounds", 3) or 3),
+                                        wait=waited)
+        log.info(f"{head} 礼物弹窗{'已关闭' if closed else '没有'}")
         return
 
     raise ValueError(f"未知步骤命令：{op}（{head.strip()}）")
