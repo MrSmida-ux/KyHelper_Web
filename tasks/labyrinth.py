@@ -758,15 +758,23 @@ def close_room_result(dev: Device, rounds: int = 2) -> bool:
     return closed
 
 
-def _wait_room_done(dev: Device, timeout: float, ignore_close_for: float = 0.0) -> str | None:
+def _wait_room_done(dev: Device, timeout: float, ignore_close_for: float = 0.0,
+                    prep_grace: float = 12.0) -> str | None:
     """等房间打完：礼物 / Win / 加护 / 伙伴 / 只有一个[关闭]结算页，谁先来算谁。
 
     ignore_close_for：刚进战斗的前几秒不认「只有[关闭]」这一条 —— 战斗界面右下角
     万一也有个橙色按钮，别被它当成打完了（礼物/Win/加护这些信号照常认）。
+
+    prep_grace：进战斗后这么多秒还**停在房间准备页**，就返回 "prep" 让上层重试点
+    [挑战]。云游戏在窗口最小化恢复、或刚切场景那一瞬会把点击吞掉 —— 12-04 04:43
+    那次就是这样：点完[挑战]画面还留在准备页，这里干等了 600 秒，最后云游戏因为
+    十分钟没有输入直接掉回标题页。
     """
     t0 = time.time()
     end = t0 + timeout
     last_route_check = 0.0
+    last_prep_check = 0.0
+    prep_hits = 0
     while time.time() < end:
         dev.check_cancel()
         dev.screen(True)
@@ -785,6 +793,15 @@ def _wait_room_done(dev: Device, timeout: float, ignore_close_for: float = 0.0) 
                 return "adventure"
             if _match_all(dev, "maze_chest", 0.85, per=2):
                 return "route"
+        # 该进战斗了却还在准备页 → 那一下[挑战]被吞了，早退出去重试（别干等到超时）
+        if time.time() - t0 >= prep_grace and time.time() - last_prep_check >= 2.0:
+            last_prep_check = time.time()
+            if _on_room_prep(dev):
+                prep_hits += 1
+                if prep_hits >= 2:
+                    return "prep"
+            else:
+                prep_hits = 0
         time.sleep(POLL)
     return None
 
@@ -920,6 +937,22 @@ def _on_room_prep(dev: Device) -> bool:
     return _has(dev, "maze_btn_challenge", 0.90) or _has(dev, "maze_btn_sweep", 0.88)
 
 
+def _tap_challenge(dev: Device) -> bool:
+    """点准备页的[挑战]，返回「点完之后画面确实离开了准备页」。
+
+    云游戏在窗口最小化恢复、或刚切场景那一瞬会把点击吞掉（12-04 04:43：点完还
+    停在准备页，脚本以为进战斗了，干等 600 秒，最后掉回标题页）。所以点完必须
+    回头看画面 —— 优先用模板定位按钮（比写死坐标稳），认不到才退回坐标。
+    """
+    m = _find(dev, "maze_btn_challenge", 0.90)
+    if m is not None:
+        dev.tap(m.cx, m.cy)
+    else:
+        _tap(dev, 2167, 1321, settle=0)
+    dev.wait_stable(timeout=2.5)
+    return not _on_room_prep(dev)
+
+
 def _battle_from_prep(dev: Device, buff_type: str, do_partner: bool = False) -> bool:
     """人已经在准备页上：能用扫荡券就扫荡（秒结），否则挑战 → 编队挑战。"""
     # 有扫荡券就别打 —— 房间卡带 SKIP OK 时按钮是亮的，扫完直接出礼物/结算
@@ -935,15 +968,24 @@ def _battle_from_prep(dev: Device, buff_type: str, do_partner: bool = False) -> 
             return True
         dev.dump("maze_sweep_disabled")
         dev.log.warning("  点了扫荡没反应（按钮是灰的），改走挑战")
-    # 灰的 → 挑战 → 编队挑战
-    _tap(dev, 2167, 1321, settle=2.0)
-    time.sleep(0.8)
-    _tap(dev, 2205, 1067, settle=2.5)
-    # 轮询战斗结束（时长不固定，靠结算页判断）
-    st = _wait_room_done(dev, BATTLE_TIMEOUT, ignore_close_for=5.0)
-    if st is None:
+    # 灰的 → 挑战 → 编队挑战。每一步都确认真的走了，被吞掉就重点一次
+    st = None
+    for attempt in range(1, 4):
+        if not _tap_challenge(dev):
+            dev.log.warning(f"  点[挑战]后还停在准备页，重试 {attempt}/3")
+            dev.move_to(1280, 720)      # 云游戏会把按下状态留住，先挪开指针复位
+            time.sleep(0.5)
+            continue
+        time.sleep(0.8)
+        _tap(dev, 2205, 1067, settle=2.5)
+        # 轮询战斗结束（时长不固定，靠结算页判断）
+        st = _wait_room_done(dev, BATTLE_TIMEOUT, ignore_close_for=5.0)
+        if st != "prep":
+            break
+        dev.log.warning(f"  又退回准备页，重来 {attempt}/3")
+    if st in (None, "prep"):
         dev.dump("maze_room_battle_timeout")
-        dev.log.warning("  房间战斗等了 10 分钟没结束")
+        dev.log.warning("  房间战斗没能开始 / 一直没结束")
         return False
     dev.log.info(f"  战斗结算: {st}")
     settle_after_battle(dev, buff_type, do_partner=do_partner)
