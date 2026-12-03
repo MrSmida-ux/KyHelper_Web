@@ -61,6 +61,13 @@ REF_W, REF_H = 2560, 1440
 LAST_HIT = [0.0]
 # 本程序开出来的面板窗口进程（只认自己起的那个，退出时直接收掉）。
 PANEL_PROC: list = [None]
+# 面板是开在游戏浏览器里的**标签页**时，记下它的 target id：退出时先关这个标签，
+# 用户点了「退出」立刻看到窗口消失，不用等后面那一串收摊（close_panel 关不了标签）。
+PANEL_TAB: list = [None]
+# 正在收摊。守护线程（尤其是自动重连的 _supervise）看到它就立刻停手 ——
+# 否则会出现「一边在关、一边又连回来」：12-04 的日志里退出后 2 秒又冒出
+# 「已连接游戏画面」，就是重连线程在收摊途中把浏览器又拉起来了。
+EXITING = threading.Event()
 # 面板页面被关掉的时间（前端 pagehide 时 sendBeacon 报的）。0 = 没关。
 BYE_AT = [0.0]
 # HTTP 服务句柄，退出时要用它 shutdown。
@@ -248,6 +255,9 @@ class Session:
     # ------------------------------------------------------------ 连接守护
     def connect(self) -> bool:
         """准备画面：起浏览器 → 连页面 → 设视口 → 开画面流。"""
+        # 正在退出就别再拉浏览器了 —— 否则收摊途中又起来一个，退出看着就是没反应
+        if EXITING.is_set():
+            return False
         # 任何一次显式 connect 都是「用户想要画面」：解除手动关闭的暂停。
         # （守护线程自动重连不经过这里——它在下面会先判断 _user_closed。）
         self._user_closed = False
@@ -273,9 +283,11 @@ class Session:
         """
         self.log.info("正在连接游戏画面…")
         self.connect()
-        while not self._stop.is_set():
+        while not self._stop.is_set() and not EXITING.is_set():
             time.sleep(1.5)
             try:
+                if EXITING.is_set():
+                    break
                 if self._paused:
                     # 正在换 profile（导入登录态）：别在这时候把浏览器又拉起来，
                     # 它会重新独占 cookie 库，拷贝直接失败
@@ -1415,7 +1427,19 @@ def open_ui(url: str) -> None:
 
 
 def close_panel() -> None:
-    """关掉本程序开的面板窗口（只认自己起的 pid，用户自己的浏览器不碰）。"""
+    """关掉本程序开的面板窗口（只认自己起的 pid，用户自己的浏览器不碰）。
+
+    面板常常是开在游戏浏览器里的一个标签页（open_panel 走 new_tab），那种情况
+    PANEL_PROC 是空的，taskkill 无从下手 —— 先按 target id 把标签关掉，
+    用户才能立刻看到「退出」生效。
+    """
+    tab = PANEL_TAB[0]
+    PANEL_TAB[0] = None
+    if tab:
+        try:
+            SESSION.game.br.close_tab(tab)
+        except Exception:
+            pass
     p = PANEL_PROC[0]
     PANEL_PROC[0] = None
     if p is None or p.poll() is not None:
@@ -1441,6 +1465,7 @@ def open_panel(url: str) -> bool:
         if SESSION.game.br.alive():
             r = SESSION.game.br.new_tab(url)
             if r and r.get("id"):
+                PANEL_TAB[0] = r["id"]      # 退出时按这个 id 关标签（见 close_panel）
                 SESSION.log.info("面板窗口已打开（复用游戏浏览器，不额外占内存）")
                 return True
     except Exception as e:
@@ -1500,31 +1525,41 @@ def _hard_exit(reason: str) -> None:
     为什么必须 os._exit：进程里还有画面流、守护、更新检查一堆守护线程，正常退出
     会卡在收尾上 —— 用户看到的就是「窗口全关了，进程还在任务管理器里」。这里按
     顺序把该关的都关掉，然后直接掐进程，一个都不留。
+
+    12-04 的教训：以前每一步都是裸调用，只要有一处卡住就再也到不了 os._exit，
+    用户点「退出」看到的就是毫无反应（日志里连着两条「退出程序」，进程还活着）。
+    现在：① 先立一个 8 秒的硬兜底，到点无条件掐进程；② 每步单独 try + 记日志，
+    真卡住时日志能直接指出是哪一步；③ EXITING 一置位，重连线程立刻停手，
+    不会再出现「一边关一边连回来」。
     """
+    if EXITING.is_set():
+        return                          # 已经有人在收摊了（连点两次 / 按钮 + 关窗）
+    EXITING.set()
     try:
         SESSION.log.info(f"退出程序：{reason}")
     except Exception:
         pass
-    try:
-        SESSION.cancel.set()          # 正在跑的任务先停手，别再点游戏
-    except Exception:
-        pass
-    try:
-        SESSION.shutdown()            # 停画面流、解 CDP
-    except Exception:
-        pass
-    try:
-        SESSION.game.close_owned_browser()
-    except Exception:
-        pass
-    try:
-        close_panel()
-    except Exception:
-        pass
-    try:
-        HTTPD[0].shutdown()
-    except Exception:
-        pass
+    # 硬兜底：下面任何一步卡死都不该让用户干等，8 秒后无条件退出
+    threading.Timer(8.0, os._exit, args=(0,)).start()
+
+    def step(name: str, fn) -> None:
+        t0 = time.time()
+        try:
+            fn()
+            cost = time.time() - t0
+            if cost > 0.8:
+                SESSION.log.info(f"  退出·{name} 用了 {cost:.1f}s")
+        except Exception as e:
+            try:
+                SESSION.log.warning(f"  退出·{name} 出错（忽略）：{type(e).__name__}: {e}")
+            except Exception:
+                pass
+
+    step("停任务", lambda: SESSION.cancel.set())
+    step("停画面流", lambda: SESSION.shutdown())
+    step("关浏览器", lambda: SESSION.game.close_owned_browser())
+    step("关面板", close_panel)
+    step("停服务", lambda: HTTPD[0].shutdown())
     time.sleep(0.3)
     os._exit(0)
 

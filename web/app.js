@@ -1365,9 +1365,31 @@ $('donateOk').onclick = () => { $('donateDlg').hidden = true; };
 $('donateDlg').onclick = (e) => { if (e.target === $('donateDlg')) $('donateDlg').hidden = true; };
 
 // 退出程序：连游戏浏览器一起关，通知服务端收摊后自己停掉轮询
-$('btnQuit').onclick = async () => {
-  if (!confirm('退出程序？游戏窗口也会一起关掉。')) return;
-  try { await api('/api/quit', {}); } catch (e) { /* 服务已经退了，正常 */ }
+//
+// 这里**不用 confirm()**：面板是开在游戏浏览器里的一个标签页，一旦它变成后台标签，
+// Chrome 会把 JS 弹窗直接压掉、confirm 立刻返回 false —— 表现就是「点了退出没反应」
+// （12-04 用户报的就是这个）。改成页面内确认框，任何情况下都看得见、点得到。
+let quitting = false;
+
+function askQuit() {
+  if (quitting) return;
+  $('quitDlg').hidden = false;
+  $('quitOk').focus();
+}
+
+async function doQuit() {
+  if (quitting) return;
+  quitting = true;
+  $('quitDlg').hidden = true;
+  const b = $('btnQuit');
+  b.disabled = true;
+  b.textContent = '退出中…';
+  toast('正在退出，窗口马上会关掉');
+  try {
+    await api('/api/quit', {});
+  } catch (e) {
+    // 服务端可能已经先一步退掉了，这不算失败，继续等轮询确认
+  }
   let n = 0;
   const wait = setInterval(async () => {
     try {
@@ -1379,9 +1401,15 @@ $('btnQuit').onclick = async () => {
         '<div style="display:flex;align-items:center;justify-content:center;'
         + 'height:100vh;color:#9aa4b2;font-size:14px">程序已退出，这个窗口可以直接关掉。</div>';
     }
-    if (++n > 20) clearInterval(wait);
+    if (++n > 40) clearInterval(wait);
   }, 300);
-};
+}
+
+$('btnQuit').onclick = askQuit;
+$('quitClose').onclick = () => { $('quitDlg').hidden = true; };
+$('quitCancel').onclick = () => { $('quitDlg').hidden = true; };
+$('quitOk').onclick = doQuit;
+$('quitDlg').onclick = (e) => { if (e.target === $('quitDlg')) $('quitDlg').hidden = true; };
 
 // ---------------------------------------------------------------- 启动
 // ?once=1 只取一次画面，用于截图和静态预览（持续轮询会让无头浏览器永远不空闲）
