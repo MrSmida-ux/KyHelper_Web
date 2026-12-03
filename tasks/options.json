@@ -17,7 +17,7 @@
   },
   "rescue_start": {
     "elements": [
-      "wind"
+      "holy"
     ],
     "difficulties": [
       "lunatic"
@@ -28,7 +28,7 @@
   },
   "ruins": {
     "ruins": [
-      "crystal"
+      "shard"
     ],
     "attrs": [
       "water"
@@ -59,7 +59,7 @@
       "manual"
     ],
     "kings": [
-      "quan"
+      "any"
     ],
     "diffs": [
       "hard"
