@@ -313,25 +313,33 @@ class Session:
                 dead = (self.game.cdp is None) or bool(self.game.cdp.error)
                 if dead:
                     # 区分两种情况：
-                    #   a) 我们启动的那个浏览器进程已经退出（用户手动关了窗口）
+                    #   a) 浏览器整个没了（用户手动关了窗口）
                     #      → 停在这里，别再自动开回来；等用户主动点「连接」。
                     #   b) 进程还在，只是页面掉线 / CDP 断了
                     #      → 照旧自动重连（登录加载完自动接上也走这条）。
+                    #
+                    # 判据不能只看进程句柄。12-05 22:14 用户关掉游戏窗口后，
+                    # proc.poll() 还是 None（Chrome 那一下没退干净），旧逻辑
+                    # 就当成「页面掉线」又 connect() 了一遍 —— 窗口被重新拉起来，
+                    # 用户看到的就是「关掉后台又给我开回来」。
+                    # 调试端口才是硬信号：端口没了 = 没有浏览器可连，
+                    # 这时候拉起来的只会是用户刚关掉的那个窗口。
                     proc = getattr(self.game, "_proc", None)
-                    # 进程退出 = 用户关了窗口；_proc 为空(外部浏览器)时退回看端口。
-                    # 只关页面/渲染崩了而窗口还在时，端口仍活、进程也还在 → proc_gone=False。
-                    if proc is not None:
-                        proc_gone = proc.poll() is not None
-                    else:
-                        proc_gone = not self.game.br.alive()
+                    proc_gone = proc is not None and proc.poll() is not None
+                    port_dead = not self.game.br.alive()
+                    if not port_dead:
+                        # 机器忙的时候 3 秒超时会偶发失败，误判成「窗口关了」就
+                        # 再也不自动重连了 —— 再确认一次才作数
+                        time.sleep(0.8)
+                        port_dead = not self.game.br.alive()
                     self.cap.stop()
                     self.game.close()
                     self.connected = False
                     self.cap.error = ""
-                    if proc_gone:
+                    if proc_gone or port_dead:
                         if not self._user_closed:
                             self.log.info(
-                                "检测到游戏浏览器窗口已被关闭，停止自动重连"
+                                "游戏浏览器已关闭（调试端口没了），停止自动重连"
                                 "（需要时点「连接」重新打开）")
                             self._user_closed = True
                         self.game.status = "closed"
