@@ -6,21 +6,12 @@ steps:
 - tap_img:
     target: rec_竞技场3v3快速战斗_02
     timeout: 6
-    at:
-    - 1288
-    - 1365
 - tap_img:
     target: rec_竞技场3v3快速战斗_03
     timeout: 6
-    at:
-    - 712
-    - 1047
 - tap_img:
     target: rec_竞技场3v3快速战斗_04
     timeout: 6
-    at:
-    - 1634
-    - 694
 - if:
     target: rec_竞技场3v3快速战斗_05
     threshold: 0.9
@@ -30,38 +21,26 @@ steps:
     - tap_img:
         target: rec_竞技场3v3快速战斗_05
         timeout: 6
-        at:
-        - 780
-        - 889
     - tap_img:
         target: rec_竞技场3v3快速战斗_06
         timeout: 8
-        at:
-        - 1292
-        - 1051
+    - note: 关完可能再弹一层「获得竞技场币」→ 等它渲染完再关一次
+    - sleep: 1
+    - tap_img:
+        target: btn_claim_close
+        timeout: 3
+        optional: true
     else:
     - note: 没有可领取的竞技币（时间奖励 0/时，领取按钮是灰的）→ 跳过领取
 - tap_img:
     target: rec_竞技场3v3快速战斗_07
     timeout: 6
-    at:
-    - 716
-    - 1157
 - tap_img:
     target: rec_竞技场3v3快速战斗_08
     timeout: 6
-    at:
-    - 1681
-    - 669
 - tap_img:
     target: rec_竞技场3v3快速战斗_09
     timeout: 6
-    at:
-    - 1518
-    - 1064
 - tap_img:
     target: rec_竞技场3v3快速战斗_10
     timeout: 6
-    at:
-    - 85
-    - 82
