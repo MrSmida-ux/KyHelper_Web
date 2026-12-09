@@ -12,12 +12,17 @@
       "lunatic"
     ],
     "times": [
-      "6"
+      "2"
     ]
   },
   "rescue_start": {
     "elements": [
-      "holy"
+      "fire",
+      "water",
+      "wind",
+      "holy",
+      "dark",
+      "mind"
     ],
     "difficulties": [
       "lunatic"

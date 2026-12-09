@@ -1,0 +1,66 @@
+key: raid战
+name: RAID战扫荡(先手打通关
+desc: GUI 录制 · 12 步
+steps:
+- home
+- tap_img:
+    target: rec_raid战_01
+    timeout: 6
+    at:
+    - 1278
+    - 1411
+- tap_img:
+    target: rec_raid战_02
+    timeout: 6
+    at:
+    - 2174
+    - 869
+- tap_img:
+    target: rec_raid战_03
+    timeout: 6
+    at:
+    - 1430
+    - 462
+- tap_img:
+    target: rec_raid战_04
+    timeout: 6
+    at:
+    - 2030
+    - 907
+- tap_img:
+    target: rec_raid战_05
+    timeout: 6
+    at:
+    - 2065
+    - 985
+- tap_img:
+    target: rec_raid战_06
+    timeout: 6
+    at:
+    - 2089
+    - 985
+- tap_img:
+    target: rec_raid战_07
+    timeout: 6
+    at:
+    - 1641
+    - 603
+- tap_img:
+    target: rec_raid战_08
+    timeout: 6
+    at:
+    - 1462
+    - 1101
+- tap_img:
+    target: rec_raid战_09
+    timeout: 6
+    at:
+    - 2074
+    - 1248
+- tap_img:
+    target: rec_raid战_10
+    timeout: 6
+    at:
+    - 2142
+    - 1076
+- home

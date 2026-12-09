@@ -1,0 +1,60 @@
+key: 自动周回
+name: 本周周回（先手动通关
+desc: GUI 录制 · 11 步
+steps:
+- home
+- tap_img:
+    target: rec_自动周回_01
+    timeout: 6
+    at:
+    - 1278
+    - 1402
+- tap_img:
+    target: rec_自动周回_02
+    timeout: 6
+    at:
+    - 2177
+    - 872
+- tap_img:
+    target: rec_自动周回_03
+    timeout: 6
+    at:
+    - 1424
+    - 459
+- tap_img:
+    target: rec_自动周回_04
+    timeout: 6
+    at:
+    - 1618
+    - 706
+- tap_img:
+    target: rec_自动周回_05
+    timeout: 6
+    at:
+    - 1814
+    - 1110
+- tap_img:
+    target: rec_自动周回_06
+    timeout: 6
+    at:
+    - 1937
+    - 866
+- tap_img:
+    target: rec_自动周回_07
+    timeout: 6
+    at:
+    - 1480
+    - 1048
+- tap_img:
+    target: rec_自动周回_08
+    timeout: 6
+    at:
+    - 1266
+    - 1298
+- tap_img:
+    target: rec_自动周回_09
+    timeout: 6
+    at:
+    - 1641
+    - 1317
+- home
