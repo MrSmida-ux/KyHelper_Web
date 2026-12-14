@@ -12,6 +12,7 @@ import time
 
 import cv2
 
+from core.counts import CountSpec
 from core.device import Device, NotFound, Skipped
 from core.flows import cancel_ap_refill, dismiss_ads, ensure_home, is_home
 
@@ -51,15 +52,25 @@ DIFF_OPTION = {
 }
 # 援助：连打几场。每场都吃 BP，清单没活了就提前收工，不会白等到超时。
 TIMES_OPTION = {
-    "key": "times", "label": "次数", "type": "number",
-    "min": 1, "max": 20, "default": [1],
-    "hint": "连打几场（每场消耗 BP）。中途清单没活了会提前收工",
+    "key": "times", "label": "次数/安全上限", "type": "number",
+    "min": 1, "max": 20, "default": [1], "count_mode": True,
+    "hint": "指定/最少=目标场数；最大=安全上限，清单没活或 BP 不足提前收工。每场消耗 BP，不自动购买",
+}
+REFRESH_WAIT_OPTION = {
+    "key": "refresh_wait", "label": "刷新后等待(秒)", "type": "number",
+    "min": 1, "max": 30, "default": [4],
+    "hint": "每次点刷新后，最多等这么久寻找可参加目标；目标提前出现就立即继续。网络慢/列表加载慢时调大",
+}
+JOIN_TIMEOUT_OPTION = {
+    "key": "join_timeout", "label": "找队总超时(秒)", "type": "number",
+    "min": 10, "max": 180, "default": [30],
+    "hint": "连续刷新多久仍没有可参加目标就跳过；每次刷新后等待由上一项控制",
 }
 # 发起：游戏自带的「自动周回」。1 = 只打一次（不开周回），2 以上按这个次数跑。
 ROUND_OPTION = {
-    "key": "rounds", "label": "周回次数", "type": "number",
-    "min": 1, "max": 50, "default": [1],
-    "hint": "1 = 只打一次；2 以上会打开游戏里的「自动周回」并设成这个次数。受门票数量限制",
+    "key": "rounds", "label": "周回次数/安全上限", "type": "number",
+    "min": 1, "max": 50, "default": [1], "count_mode": True,
+    "hint": "1 = 只打一次；2 以上打开游戏「自动周回」并设成这个次数。最大模式仍受此安全上限约束，不购买门票",
 }
 
 # ---------------------------------------------------------------- 筛选弹窗
@@ -363,11 +374,13 @@ def _join_best_score(dev: Device) -> float:
     return best
 
 
-def wait_join(dev: Device, seconds: float = 30) -> object:
-    """等清单里出现可参加的战。30 秒还没有就提示用户并跳过。
+def wait_join(dev: Device, seconds: float = 30,
+              refresh_wait: float = 4.0) -> object:
+    """等清单里出现可参加的战。超时仍没有就提示用户并跳过。
 
     玩家自己发的救援战是随缘的，空列表和「刷了但都被打完了」都正常，
-    所以这里不能算失败，只能提示 + 跳过。
+    所以这里不能算失败，只能提示 + 跳过。``refresh_wait`` 是每次刷新后的
+    最长识别窗口，不是固定死等：目标提前出现会立刻返回。
     """
     t0 = time.time()
     n = 0
@@ -378,10 +391,18 @@ def wait_join(dev: Device, seconds: float = 30) -> object:
             dev.log.info(f"  找到可参加的战 @({m.cx},{m.cy})")
             return m
         n += 1
-        dev.log.info(f"  清单里暂时没有可参加的战，刷新（第 {n} 次）")
+        dev.log.info(f"  清单里暂时没有可参加的战，刷新（第 {n} 次，"
+                     f"刷新后最多等 {refresh_wait:g}s）")
         if not dev.tap_img("btn_rescue_refresh", timeout=5):
             raise NotFound("清单页没找到[刷新]按钮，可能没进到救援清单")
-        time.sleep(3.5)
+        refresh_deadline = min(t0 + seconds, time.time() + max(0.2, refresh_wait))
+        while time.time() < refresh_deadline:
+            dev.check_cancel()
+            m = first_join(dev)
+            if m is not None:
+                dev.log.info(f"  刷新后找到可参加的战 @({m.cx},{m.cy})")
+                return m
+            time.sleep(0.35)
     best = _join_best_score(dev)
     if best >= 0.6:
         # 有影子、只是够不到门槛 —— 不是「样式变了」就是「语言被切了」，别让人瞎猜
@@ -413,7 +434,7 @@ def _boss_dead(dev: Device) -> bool:
     return dev.matcher.has("toast_boss_dead") and dev.exists("toast_boss_dead", 0.55)
 
 
-def fight(dev: Device, rounds: int = 1) -> str:
+def fight(dev: Device, rounds: int = 1, attempt_id: str = "") -> str:
     """编队页点挑战，等这一轮跑完。返回结局：
 
     - "result"：出了「挑战结果」页，还得自己走 下一步 → 报酬一览 → 解放 → 关闭
@@ -425,7 +446,8 @@ def fight(dev: Device, rounds: int = 1) -> str:
     速度很重要：救援战是抢的，编队页多磨蹭两秒，BOSS 就可能被别人打死了。
     所以这里不再等「画面稳定」，找到[挑战]就立刻点。
     """
-    if not dev.tap_img("btn_challenge", timeout=10, threshold=0.88):
+    if not dev.tap_img("btn_challenge", timeout=10, threshold=0.88,
+                       attempt_id=attempt_id, safety="consume", event="rescue_challenge"):
         raise NotFound("编队页没找到[挑战]")
 
     t0 = time.time()
@@ -490,7 +512,8 @@ def wait_result(dev: Device, limit: float = 170) -> str:
             return "home"
         time.sleep(0.5)
     shot = dev.dump("timeout_result") if dev.save_on_fail else ""
-    raise NotFound("等待 [title_result] 超时"
+    dev.count_unknown(name="rescue_aid")
+    raise NotFound("等待 [title_result] 超时，挑战结果未知，已停止后续消耗"
                    f"{limit:.0f}s" + (f"（现场：{shot}）" if shot else ""))
 
 
@@ -539,19 +562,13 @@ def back_home(dev: Device) -> bool:
 
 
 def go_home(dev: Device) -> bool:
-    """回主页：先直接点底部左下那个「首页」，不行再走通用兜底。
+    """回主页：统一使用 ensure_home 的“首页试一次→必要时左上角返回”策略。
 
-    救援战页 / 救援清单页上，「首页」标签不是当前页，图标是暗的 —— 模板得分只有
-    0.76~0.79，默认阈值 0.85 根本认不出来，ensure_home 会退化成连按返回键。
-    位置是固定的，按坐标点一下最快，一步到位。
+    暗色底部首页可能不可点，不能在救援页无条件连点同一个坐标并固定等待。
     """
     if is_home(dev):
         return True
-    dev.tap(*_xy(dev, HOME_TAB))
-    dev.wait_stable(timeout=6)
-    if is_home(dev):
-        return True
-    return back_home(dev)
+    return ensure_home(dev)
 
 
 def on_rescue_list(dev: Device) -> bool:
@@ -614,14 +631,14 @@ def enter_rescue_list(dev: Device) -> None:
 
 
 # ---------------------------------------------------------------- 任务
-def _count(opts: dict, key: str, default: int = 1) -> int:
-    """读数值选项（次数字段），越界/脏数据都夹到合法范围。"""
+def _count(opts: dict, key: str, default: int = 1, hi: int = 99) -> int:
+    """读数值选项，越界/脏数据都夹到给定范围。"""
     vals = opts.get(key)
     try:
         n = int(vals[0]) if isinstance(vals, list) and vals else default
     except (ValueError, TypeError):
         n = default
-    return max(1, n)
+    return max(1, min(hi, n))
 
 
 def job_rescue_aid(dev: Device, opts: dict) -> None:
@@ -634,9 +651,15 @@ def job_rescue_aid(dev: Device, opts: dict) -> None:
     """
     elements = _picked(opts, "elements", ALL_ELEMENTS)
     diffs = _picked(opts, "difficulties", ALL_DIFFS)
-    times = _count(opts, "times", 1)
+    spec = CountSpec.from_options(opts, keys=("times",), default=1,
+                                  objective="rescue_aid", cap=20)
+    times = spec.target
+    refresh_wait = float(_count(opts, "refresh_wait", 4, hi=30))
+    join_timeout = float(_count(opts, "join_timeout", 30, hi=180))
+    dev.plan_count(spec, "rescue_aid")
     dev.log.info(f"  目标：{'/'.join(ELEMENT_LABEL[e] for e in elements)} · "
-                 f"{'/'.join(DIFF_LABEL[d] for d in diffs)} · {times} 场")
+                 f"{'/'.join(DIFF_LABEL[d] for d in diffs)} · {spec.describe()} · "
+                 f"刷新等待 {refresh_wait:g}s / 找队总超时 {join_timeout:g}s")
 
     enter_rescue_list(dev)
     apply_filter(dev, elements, diffs)
@@ -644,6 +667,7 @@ def job_rescue_aid(dev: Device, opts: dict) -> None:
     done = 0
     tries = 0
     max_tries = times + 4          # 留几次「刚参加就被别人打死」的换场机会
+    stop_reason = ""
     while done < times and tries < max_tries:
         tries += 1
         if not on_rescue_list(dev) and not back_to_list(dev):
@@ -653,8 +677,10 @@ def job_rescue_aid(dev: Device, opts: dict) -> None:
             apply_filter(dev, elements, diffs)
 
         try:
-            m = wait_join(dev, 30)
-        except Skipped:
+            m = wait_join(dev, join_timeout, refresh_wait)
+        except Skipped as e:
+            stop_reason = f"清单暂时没有可参加的战：{e}"
+            dev.count_stop(stop_reason, "rescue_aid")
             if done:
                 dev.notify(f"援助完成 {done}/{times} 场：清单里暂时没有可参加的战了")
                 break
@@ -667,20 +693,29 @@ def job_rescue_aid(dev: Device, opts: dict) -> None:
             refresh_list(dev)
             continue
 
+        dev.count_attempt(name="rescue_aid")
         try:
-            fight(dev)
+            fight(dev, attempt_id=dev.attempt_id("aid_challenge", tries))
             collect_reward(dev)
         except Skipped as e:
-            # BOSS 被别人打死：退回清单 → 刷新 → 重新挑一场
+            # BOSS 被别人打死/挑战没开始：没有可靠完成信号，不增加完成数。
+            stop_reason = str(e)
+            dev.count_stop(stop_reason, "rescue_aid")
             dev.log.info(f"  第 {tries} 次没打成（{e}），退回清单刷新重来")
             back_to_list(dev)
             refresh_list(dev)
             continue
         done += 1
+        dev.count_done(name="rescue_aid")
         dev.log.info(f"  第 {done}/{times} 场打完")
 
+    if done < times and not stop_reason:
+        stop_reason = f"达到换场尝试上限 {max_tries}"
+        dev.count_stop(stop_reason, "rescue_aid")
     if done < times:
-        dev.log.info(f"  本轮到 {done}/{times} 场收工")
+        dev.log.info(f"  本轮到 {done}/{times} 场收工：{stop_reason or '达到计划次数'}")
+    elif spec.mode == "max" and done >= times:
+        dev.count_stop(f"已到安全上限 {times}，不继续消耗", "rescue_aid")
     go_home(dev)
 
 
@@ -693,9 +728,12 @@ def job_rescue_start(dev: Device, opts: dict) -> None:
     """
     elements = _picked(opts, "elements", ALL_ELEMENTS)
     diffs = _picked(opts, "difficulties", ALL_DIFFS)
-    rounds = _count(opts, "rounds", 1)
+    spec = CountSpec.from_options(opts, keys=("rounds",), default=1,
+                                  objective="rescue_start", cap=50)
+    rounds = spec.target
+    dev.plan_count(spec, "rescue_start")
     dev.log.info(f"  目标：{'/'.join(ELEMENT_LABEL[e] for e in elements)} · "
-                 f"{'/'.join(DIFF_LABEL[d] for d in diffs)} · 周回 {rounds} 次")
+                 f"{'/'.join(DIFF_LABEL[d] for d in diffs)} · 周回 {spec.describe()}")
 
     if not ensure_home(dev):
         raise NotFound("回不到主页，可能卡在某个弹窗里")
@@ -745,16 +783,26 @@ def job_rescue_start(dev: Device, opts: dict) -> None:
             raise Skipped("所选难度在这一页不存在")
 
     got = set_auto_round(dev, rounds)
+    # got 是我们设置并确认开关已打开的周回值，不是逐场回读的实际完成数。
+    dev.count_quantity(got, known=False, name="rescue_start")
 
-    if not dev.tap_img("btn_challenge_detail", timeout=8):
+    if not dev.tap_img("btn_challenge_detail", timeout=8,
+                       attempt_id=dev.attempt_id("start_detail", rounds),
+                       safety="consume", event="rescue_start_challenge"):
         raise NotFound("详情页没找到[挑战]")
     dev.wait_stable(timeout=5)
 
-    ending = fight(dev, got)
+    dev.count_attempt(name="rescue_start")
+    ending = fight(dev, got, attempt_id=dev.attempt_id("start_party", rounds))
     if ending == "result":
         collect_reward(dev)
+        dev.count_done(1, "rescue_start")
     else:
-        # 自动周回：奖励自动入「报酬」，这里什么都不用点，直接回主页
+        # 自动周回：只能确认整轮结束并回到救援页，无法从画面逐场核对时不虚增
+        # completed；把设置值放在 quantity，统计里明确“具体张数未读取”。
+        dev.count_done(1, "rescue_start")
+        dev.count_stop(f"自动周回已结束；设置 {got} 次，逐场完成数未从画面回读",
+                       "rescue_start")
         dev.log.info("  奖励已自动结算，回主页")
     go_home(dev)
 

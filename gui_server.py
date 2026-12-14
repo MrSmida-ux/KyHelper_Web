@@ -43,8 +43,8 @@ import numpy as np
 ROOT_FILE = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT_FILE))
 
-from core import Cancelled, NotFound, bootstrap, chrome_profile, hotupdate, paths, recipe, update  # noqa: E402
-from core.log import save_shot, setup  # noqa: E402
+from core import Cancelled, NotFound, bootstrap, chrome_profile, hotupdate, paths, recipe, ui_state, update  # noqa: E402
+from core.log import LogCleaner, save_shot, setup  # noqa: E402
 from core.recorder import Recording  # noqa: E402
 from tasks import load_jobs, run_jobs, save_order  # noqa: E402
 from tasks.registry import (  # noqa: E402
@@ -139,18 +139,81 @@ def _set_config_value(path: Path, section: str, key: str, value) -> None:
     path.write_text("\n".join(out) + "\n", encoding="utf-8")
 
 
+RUN_STATUS_LABELS = (
+    ("ok", "成功"),
+    ("partial", "部分"),
+    ("skip", "跳过"),
+    ("fail", "失败"),
+    ("unknown", "未知"),
+)
+
+
+def compact_run_summary(summary, elapsed: float | None = None,
+                        terminal: str = "") -> str:
+    """把 RunSummary 压成一行，供日志栏显示；完整明细走结构化字段。"""
+    if summary is None:
+        data: dict = {}
+    elif isinstance(summary, dict):
+        data = summary
+    else:
+        data = summary.as_dict()
+
+    counts = dict(data.get("status_counts") or {})
+    results = data.get("results") or []
+    if not counts and results:
+        for result in results:
+            status = str((result or {}).get("status") or "pending")
+            counts[status] = counts.get(status, 0) + 1
+
+    parts = [f"{label} {int(counts.get(key, 0))}"
+             for key, label in RUN_STATUS_LABELS]
+    if counts.get("pending"):
+        parts.append(f"等待 {int(counts['pending'])}")
+    if not any(counts.values()):
+        parts = []
+        if not terminal:
+            parts.append("暂无任务结果")
+
+    duration = data.get("duration")
+    try:
+        seconds = max(0.0, float(duration))
+    except (TypeError, ValueError):
+        seconds = None
+    if seconds is None and elapsed is not None:
+        seconds = max(0.0, float(elapsed))
+    if seconds is not None:
+        parts.append(f"{seconds:.0f}s")
+
+    terminal_text = " ".join(str(terminal or "").split())[:120]
+    if not terminal_text:
+        if data.get("stopped"):
+            terminal_text = "已手动停止"
+        elif data.get("aborted_reason"):
+            terminal_text = "已中止"
+    if terminal_text:
+        parts.insert(0, terminal_text)
+    return " · ".join(parts)
+
+
 # ---------------------------------------------------------------- 会话
 class Session:
     def __init__(self) -> None:
         paths.ensure_layout(ROOT)
         self.root = ROOT
         self.cfg = bootstrap.load_config(ROOT)
+        log_cfg = self.cfg.get("logging") or {}
+        self.log_dir = ROOT / str(log_cfg.get("dir", "logs"))
         self.log = setup(
-            str((self.cfg.get("logging") or {}).get("level", "INFO")),
-            str(ROOT / str((self.cfg.get("logging") or {}).get("dir", "logs"))),
+            str(log_cfg.get("level", "INFO")),
+            str(self.log_dir),
+            log_cfg.get("retention_days", 7),
         )
         self.mem = MemoryLogHandler()
         self.log.addHandler(self.mem)
+        self.log_cleaner = LogCleaner(
+            self.log, self.log_dir, log_cfg.get("retention_days", 7)
+        )
+        self.log_cleaner.start()
 
         # 自动更新：后台线程查 GitHub Release，面板顶栏显示版本号。
         # 仓库私有/改名时 API 404，这里只记一条 info，不影响任何功能。
@@ -185,6 +248,8 @@ class Session:
         self.status: dict[str, str] = {}
         self.notes: dict[str, str] = {}
         self.last_summary = ""
+        self.last_run_summary: dict | None = None
+        self.run_summary = None
         self.alert = {"msg": "", "ts": 0.0, "task": ""}
         self.dev.notifier = self._notify
 
@@ -783,6 +848,7 @@ class Session:
             "recording": rec,
             "alert": self.alert,
             "last_summary": self.last_summary,
+            "last_run_summary": self.last_run_summary,
             "log_seq": self.mem.seq,
             # ---- 网页版特有 ----
             "preview": self.preview_on,
@@ -865,6 +931,11 @@ class Session:
         self.running = True
         self.stopping = False
         self.last_summary = ""
+        self.last_run_summary = None
+        self.run_summary = None
+        # 上一轮“暂时没有救援/需要人工查看”的提示不能留在新一轮，否则会被
+        # 误读成当前任务（例如 rescue_start）刚产生的告警。
+        self.alert = {"msg": "", "ts": 0.0, "task": ""}
         self.notes = {}
         self.status = {}
         for j in jobs:
@@ -875,31 +946,54 @@ class Session:
 
     def _worker(self, jobs, opts_map: dict) -> None:
         t0 = time.time()
+        terminal_note = ""
 
         def on_job(i, total, job):
             self.current = job.key
             self.status[job.key] = "running"
 
         def on_result(job, state, msg):
+            # ok / partial / skip / fail / unknown 都原样交给界面，不能把
+            # partial、unknown 合并成普通的成功或失败。
             self.status[job.key] = state
             if msg:
                 self.notes[job.key] = msg
 
+        def publish_summary(summary, terminal: str = "") -> None:
+            if summary is None:
+                return
+            data = summary if isinstance(summary, dict) else summary.as_dict()
+            self.run_summary = data
+            self.last_run_summary = data
+            self.last_summary = compact_run_summary(
+                data, elapsed=time.time() - t0, terminal=terminal)
+
+        def on_summary(summary) -> None:
+            # run_jobs 在 finally 里发出；手动停止、识别异常时也能带上
+            # 已经执行和未执行任务的结果。
+            publish_summary(summary)
+
         self.log.info("=" * 40)
         try:
             ok, fail = run_jobs(self.dev, jobs, on_job=on_job, on_result=on_result,
-                                opts_map=opts_map)
-            skip = sum(1 for v in self.status.values() if v == "skip")
-            tail = f" / 跳过 {skip}" if skip else ""
-            self.last_summary = f"成功 {ok} / 失败 {fail}{tail} · {time.time() - t0:.0f}s"
+                                opts_map=opts_map, on_summary=on_summary)
+            if self.run_summary is None:
+                # 兼容测试替换/旧版 run_jobs：没有汇总回调时仍保留旧单行格式。
+                skip = sum(1 for v in self.status.values() if v == "skip")
+                tail = f" / 跳过 {skip}" if skip else ""
+                self.last_summary = (
+                    f"成功 {ok} / 失败 {fail}{tail} · {time.time() - t0:.0f}s")
         except Cancelled:
-            self.last_summary = "已手动停止"
+            terminal_note = "已手动停止"
+            self.last_summary = terminal_note
         except NotFound as e:
-            self.log.error(f"识别失败：{e}")
-            self.last_summary = f"识别失败：{e}"
+            terminal_note = f"识别失败：{e}"
+            self.log.error(terminal_note)
+            self.last_summary = terminal_note
         except Exception as e:
+            terminal_note = f"异常：{e}"
             self.log.error(f"异常：{type(e).__name__}: {e}")
-            self.last_summary = f"异常：{e}"
+            self.last_summary = terminal_note
         finally:
             self.running = False
             self.stopping = False
@@ -909,6 +1003,13 @@ class Session:
             # Cancelled，表现为「停止后界面点什么都没反应」。下次 start_run
             # 也会自己 clear，但手动操作在两次 run 之间就会中招。
             self.cancel.clear()
+            try:
+                summary = self.run_summary or getattr(self.dev, "last_run_summary", None)
+                publish_summary(summary, terminal_note)
+            except Exception as e:
+                self.log.warning(f"整理执行统计失败：{type(e).__name__}: {e}")
+            if not self.last_summary:
+                self.last_summary = f"结束 · {time.time() - t0:.0f}s"
             self.log.info(self.last_summary or "结束")
             # 跑完顺手重量一次坐标（只读，不重排画面）：长任务里游戏可能自己
             # 换过画布尺寸，不重量的话下一轮点击会整体偏。
@@ -948,6 +1049,7 @@ class Session:
 
     def shutdown(self) -> None:
         self._stop.set()
+        self.log_cleaner.stop()
         try:
             self.cap.stop()
         except Exception:
@@ -1008,8 +1110,29 @@ class Session:
         y = max(0, min(h - 1, int(ny * h)))
         res = self.recording.add_tap(frame, x, y)
         if res.get("ok"):
+            before_seq = int(getattr(self.cap, "seq", 0))
             self.dev.tap(x, y)
-            time.sleep(0.35)
+            # 只采集点击后的证据，不自动决定下一步。截图仍留在内存中做
+            # 锚点识别，YAML 只保存帧号、时间和候选页面名/分数。
+            try:
+                self.cap.wait_new(before_seq, timeout=2.0)
+                time.sleep(0.45)
+                obs = ui_state.Observation.grab(self.dev)
+                detector = ui_state.PageDetector(ui_state.global_pages())
+                hit = detector.detect(obs)
+                evidence = {
+                    "captured_at": round(time.time(), 3),
+                    "frame_seq": obs.seq,
+                    "page_candidates": ([] if hit.id == "unknown" else [{
+                        "page": hit.id, "anchor": hit.anchor,
+                        "score": round(hit.score, 4),
+                    }]),
+                    "needs_sample": hit.id == "unknown",
+                }
+                self.recording.attach_result(int(res["index"]), evidence)
+                res["after"] = evidence
+            except Exception as e:
+                self.log.debug(f"录制结果帧采集失败：{e}")
             self.log.info(f"  录制：{res['step']} 相似度 {res['score']} "
                           f"{'⚠ ' + res['warning'] if res.get('warning') else ''}")
             self.dev.invalidate()

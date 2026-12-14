@@ -19,7 +19,9 @@ from typing import Callable
 import cv2
 import numpy as np
 
+from .actions import ActionJournal, AttemptLedger, classify
 from .capture import Capture
+from .counts import TaskResult
 from .log import save_shot
 from .vision import Match, Matcher
 
@@ -64,6 +66,61 @@ class Device:
         # 刚做完动作的帧号：下一轮识别必须拿到比它更新的画面
         self._action_seq = -1
         self._forced = False
+        self.ledger = AttemptLedger()
+        self.journal = ActionJournal(getattr(self.s, "root", None))
+        self.current_result: TaskResult | None = None
+        self.job_key = ""
+        self._match_cache: dict[tuple, Match | None] = {}
+        self._match_gray: np.ndarray | None = None
+        self._match_seq = -1
+        self.match_cache_hits = 0
+        self.frames_awaited = 0
+
+    def begin_job_result(self, result: TaskResult) -> None:
+        self.current_result = result
+        self.job_key = result.job_key
+        self.ledger.clear()
+        self.step_matches = {}
+
+    # ------------------------------------------------------------ 次数统计
+    def plan_count(self, spec, name: str = "default") -> None:
+        """登记计划；spec 为 core.counts.CountSpec。"""
+        if self.current_result is not None:
+            spec.objective = name
+            self.current_result.apply_spec(spec)
+
+    def count_done(self, n: int = 1, name: str = "default") -> None:
+        if self.current_result is not None:
+            self.current_result.add_completed(n, name)
+
+    def count_attempt(self, n: int = 1, name: str = "default") -> None:
+        if self.current_result is not None:
+            self.current_result.add_attempted(n, name)
+
+    def count_unknown(self, n: int = 1, name: str = "default") -> None:
+        if self.current_result is not None:
+            self.current_result.mark_unknown(n, name)
+
+    def count_stop(self, reason: str, name: str = "default") -> None:
+        if self.current_result is not None:
+            self.current_result.stop(reason, name)
+
+    def count_quantity(self, quantity: int | None, known: bool = True,
+                       name: str = "default") -> None:
+        if self.current_result is not None:
+            self.current_result.set_quantity(quantity, known, name)
+
+    def attempt_id(self, event: str, occurrence: int | str = "") -> str:
+        """生成当前任务内唯一尝试 ID；不同轮次传入不同 occurrence。"""
+        return f"{self.job_key}:{event}:{occurrence}"
+
+    def _cache_key(self, seq: int, name: str, threshold: float | None, region) -> tuple:
+        try:
+            th = self.matcher.threshold if threshold is None else float(threshold)
+        except (TypeError, ValueError):
+            th = threshold
+        box = tuple(region) if region is not None else None
+        return (seq, name, th, box)
 
     def notify(self, msg: str) -> None:
         self.log.warning(f"  ⚠ {msg}")
@@ -90,7 +147,10 @@ class Device:
         避免拿着点击前的旧画面判断，把同一步点两遍。
         """
         if self._action_seq >= 0 and self.cap.seq <= self._action_seq:
-            self.cap.wait_new(self._action_seq, timeout=0.35)
+            before = self.cap.seq
+            self.cap.wait_new(self._action_seq, timeout=0.65)
+            if self.cap.seq == before:
+                self.frames_awaited += 1
             self._action_seq = -1
         img = self.cap.frame(force=refresh or self._forced)
         self._forced = False
@@ -109,10 +169,24 @@ class Device:
              region: tuple[int, int, int, int] | None = None) -> Match | None:
         if not self.matcher.has(name):
             return None
-        gray = self.cap.gray()
+        gray, seq = self.cap.gray_with_seq()
         if gray is None:
             return None
-        return self.matcher.find_gray(gray, name, threshold, region)
+        if seq != self._match_seq:
+            self._match_seq = seq
+            self._match_gray = gray
+            self._match_cache.clear()
+        key = self._cache_key(seq, name, threshold, region)
+        if key in self._match_cache:
+            self.match_cache_hits += 1
+            return self._match_cache[key]
+        m = self.matcher.find_gray(gray, name, threshold, region)
+        self._match_cache[key] = m
+        # 限制异常页面/大量不同 threshold 造成的内存增长。
+        if len(self._match_cache) > 4096:
+            self._match_cache.clear()
+            self._match_cache[key] = m
+        return m
 
     def find_all(self, name: str, threshold: float | None = None) -> list[Match]:
         if not self.matcher.has(name):
@@ -169,13 +243,23 @@ class Device:
         timeout = self.default_timeout if timeout is None else timeout
         interval = self.poll if interval is None else interval
         deadline = time.time() + timeout
-        while time.time() < deadline:
+        last_seq = -1
+        while True:
             self.check_cancel()
             m = self.find(name, threshold)
             if m:
                 self.log.info(f"  ✓ 找到 {m}")
                 return m
-            time.sleep(interval)
+            if time.time() >= deadline:
+                break
+            # 画面没变化时重复 matchTemplate 不会得到新答案。等新帧；静态
+            # 界面没有新帧时按 poll 轻量醒来检查取消与截止时间。
+            seq = int(getattr(self.cap, "seq", last_seq))
+            if seq == last_seq:
+                self.cap.wait_new(seq, timeout=min(interval, max(0.02, deadline - time.time())))
+            else:
+                last_seq = seq
+                time.sleep(min(interval, max(0.02, deadline - time.time())))
         shot = self.dump(f"timeout_{name}") if self.save_on_fail else ""
         raise NotFound(f"等待 [{name}] 超时 {timeout:.0f}s" + (f"（现场：{shot}）" if shot else ""))
 
@@ -208,8 +292,26 @@ class Device:
         params.update(kw)
         self.s.cdp.call("Input.dispatchMouseEvent", params, timeout=6)
 
-    def tap(self, x: int, y: int, jitter: bool = True) -> None:
-        """点一下。(x, y) 是模板基准坐标。"""
+    def tap(self, x: int, y: int, jitter: bool = True, *,
+            attempt_id: str = "", safety: str | bool | None = None,
+            event: str = "", target: str = "") -> None:
+        """点一下。(x, y) 是模板基准坐标。
+
+        attempt_id 非空时，同一个 ID 只能成功派发一次。safety 缺省时只用于
+        日志分类；消耗流程应显式传 attempt_id，确保结果不明也不会重复点击。
+        """
+        kind = classify(target, safety, event)
+        if kind == "forbidden":
+            raise NotFound(f"安全守卫禁止购买/确认消费：{event or target}")
+        if attempt_id and not self.ledger.begin(attempt_id):
+            self.log.warning(f"  拦截重复动作 [{attempt_id}]：该次点击已经派发过")
+            return
+        if kind == "consume":
+            self.log.info(f"  [消耗动作] {event or target or attempt_id} @({x},{y})，"
+                          "本次尝试不会因等待超时而重点")
+        self.journal.write(job=self.job_key, event=event, target=target,
+                           attempt_id=attempt_id, safety=kind, x=int(x), y=int(y),
+                           frame_seq=int(getattr(self.cap, "seq", 0)))
         if jitter and self.jitter > 0:
             x += random.randint(-self.jitter, self.jitter)
             y += random.randint(-self.jitter, self.jitter)
@@ -237,21 +339,25 @@ class Device:
         except Exception:
             pass
 
-    def tap_match(self, m: Match) -> None:
-        self.tap(m.cx, m.cy)
+    def tap_match(self, m: Match, *, attempt_id: str = "",
+                  safety: str | bool | None = None, event: str = "") -> None:
+        self.tap(m.cx, m.cy, attempt_id=attempt_id, safety=safety,
+                 event=event, target=m.name)
 
     def tap_img(self, name: str, timeout: float | None = None,
-                threshold: float | None = None) -> bool:
+                threshold: float | None = None, *, attempt_id: str = "",
+                safety: str | bool | None = None, event: str = "") -> bool:
         try:
             m = self.wait(name, timeout if timeout is not None else 5, threshold)
         except NotFound:
             return False
         self.log.info(f"  → 点击 [{name}] @({m.cx},{m.cy})")
-        self.tap_match(m)
+        self.tap_match(m, attempt_id=attempt_id, safety=safety, event=event)
         return True
 
     def tap_any(self, names, timeout: float | None = None,
-                threshold: float | None = None) -> bool:
+                threshold: float | None = None, *, attempt_id: str = "",
+                safety: str | bool | None = None, event: str = "") -> bool:
         """这几个模板里点最先命中的那个（同一个按钮的简/繁两套）。
 
         为什么要有：模板是照「录制那一刻的界面语言」裁的，游戏切语言后同一句
@@ -267,12 +373,19 @@ class Device:
         except NotFound:
             return False
         self.log.info(f"  → 点击 [{name}] @({m.cx},{m.cy})")
-        self.tap_match(m)
+        self.tap_match(m, attempt_id=attempt_id, safety=safety, event=event)
         return True
 
     def tap_until(self, click: str, expect: str, tries: int = 5, timeout: float = 10) -> Match:
-        """连点 [click] 直到 [expect] 出现（点一次没生效就再来）。"""
-        for i in range(tries):
+        """连点安全导航/关闭按钮直到 [expect] 出现。
+
+        消耗性按钮禁止使用此接口：旧实现会在结果渲染慢时反复点击，可能重复
+        购买、挑战或领取。确需多轮的业务循环必须在确认回到可再次操作的页面后，
+        以新的轮次 ID 调用一次点击。
+        """
+        if classify(click) != "safe":
+            raise NotFound(f"禁止对消耗/未知模板 [{click}] 使用 tap_until 自动重点")
+        for i in range(min(tries, 2)):
             if self.exists(click):
                 self.tap_img(click, timeout=2)
             try:

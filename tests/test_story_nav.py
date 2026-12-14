@@ -1,0 +1,71 @@
+import logging
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from tasks import main_story
+
+
+class StoryNavFakeDev:
+    def __init__(self):
+        self.home = True
+        self.story = False
+        self.entry_found = False
+        self.adventure_taps = 0
+        self.story_taps = 0
+        self.cancel_event = None
+        self.save_on_fail = False
+        self.log = logging.getLogger("story-nav-test")
+        self.matcher = SimpleNamespace(has=lambda name: name == "title_adventure")
+
+    def check_cancel(self):
+        pass
+
+    def screen(self, refresh=False):
+        return object()
+
+    def exists(self, name, threshold=None):
+        if name == "title_mainstory":
+            return self.story
+        if name == "title_adventure":
+            return not self.home
+        return False
+
+    def find(self, name, threshold=None, region=None):
+        if name == "btn_mainstory_entry" and self.entry_found:
+            return SimpleNamespace(cx=1285, cy=976)
+        return None
+
+    def tap_img(self, name, **kwargs):
+        if name == "tab_adventure":
+            self.adventure_taps += 1
+            if self.adventure_taps >= 2:
+                self.home = False
+                self.entry_found = True
+            return True
+        return False
+
+    def tap(self, *args, **kwargs):
+        if kwargs.get("event") == "nav_main_story":
+            self.story_taps += 1
+            self.story = True
+
+    def dump(self, tag):
+        return ""
+
+
+class StoryNavTests(unittest.TestCase):
+    def test_swallowed_adventure_tap_is_retried_from_home(self):
+        dev = StoryNavFakeDev()
+        with patch.object(main_story, "ensure_home", return_value=True), \
+             patch.object(main_story, "is_connecting", return_value=False), \
+             patch.object(main_story, "is_home", side_effect=lambda dev: dev.home), \
+             patch.object(main_story, "_wait_exists", return_value=True), \
+             patch.object(main_story.time, "sleep"):
+            self.assertTrue(main_story.enter_story_page(dev))
+        self.assertEqual(dev.adventure_taps, 2)
+        self.assertEqual(dev.story_taps, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

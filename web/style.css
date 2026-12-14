@@ -305,8 +305,11 @@ main {
 }
 .badge.running { background: rgba(240,166,60,.16); color: var(--warn); }
 .badge.ok      { background: rgba(53,211,154,.14); color: var(--ok); }
+.badge.partial { background: rgba(240,166,60,.16); color: #ffc36b; }
 .badge.fail    { background: rgba(255,93,85,.14);  color: var(--err); }
 .badge.skip    { background: rgba(120,160,255,.14); color: #7aa2ff; }
+.badge.unknown { background: rgba(205,120,255,.15); color: #d49aff; }
+.badge.pending { background: rgba(138,147,166,.12); color: var(--dim); }
 
 /* 任务选项（属性 / 难度）。独占一行，对齐到任务名下面。
    点一下切换，全选状态下点某项 = 只看这一项，和游戏里的筛选弹窗一致。 */
@@ -632,7 +635,35 @@ main {
   color: var(--dim2);
   border-bottom: 1px solid var(--line);
 }
-.summary { color: var(--dim); }
+.log-tools {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  min-width: 0;
+}
+.summary {
+  color: var(--dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.summary-btn {
+  max-width: min(62vw, 760px);
+  padding: 1px 5px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: none;
+  font: inherit;
+  text-align: right;
+  user-select: none;
+}
+.summary-btn[hidden], #btnRunSummary[hidden] { display: none; }
+.summary-btn:hover {
+  color: var(--text);
+  border-color: var(--line);
+  background: var(--panel2);
+}
 
 .log {
   flex: 1;
@@ -753,6 +784,86 @@ main {
   padding: 10px 14px;
   border-top: 1px solid var(--line);
 }
+
+/* 本轮执行统计：次数和异常说明可以选中复制，长结果在表格内滚动 */
+.summary-box { width: min(900px, calc(100vw - 48px)); }
+.summary-overview {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 14px 0;
+  color: var(--dim);
+  font-size: 11.5px;
+}
+.summary-counts { display: flex; flex-wrap: wrap; gap: 5px; }
+.summary-counts .badge { font-size: 10.5px; padding: 2px 7px; }
+#runSummaryDuration { white-space: nowrap; color: var(--dim); }
+.summary-aborted {
+  margin: 9px 14px 0;
+  padding: 7px 10px;
+  border: 1px solid rgba(240,166,60,.35);
+  border-radius: 7px;
+  background: rgba(240,166,60,.09);
+  color: #ffc36b;
+  font-size: 11.5px;
+  line-height: 1.6;
+  user-select: text;
+}
+.summary-aborted[hidden] { display: none; }
+.summary-table-wrap {
+  margin: 10px 14px 12px;
+  max-height: min(56vh, 540px);
+  min-height: 96px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  user-select: text;
+}
+.summary-table {
+  width: 100%;
+  min-width: 680px;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-size: 11.5px;
+}
+.summary-table th,
+.summary-table td {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+  word-break: break-word;
+}
+.summary-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel2);
+  color: var(--dim2);
+  font-weight: 500;
+  white-space: nowrap;
+}
+.summary-table tbody tr:last-child td { border-bottom: 0; }
+.summary-table tbody tr:hover td { background: rgba(76,141,255,.045); }
+.summary-table .col-task { width: 16%; }
+.summary-table .col-status { width: 76px; }
+.summary-table .col-count { width: 25%; }
+.summary-table .col-msg { width: auto; }
+.summary-table td.task-name { color: var(--text); font-weight: 500; }
+.summary-table td.count-text {
+  color: #b9c0d0;
+  font-family: Consolas, "Cascadia Mono", "Microsoft YaHei UI", monospace;
+}
+.summary-table td.result-msg { color: var(--dim); }
+.summary-table td.result-msg.is-error { color: #ffb3af; }
+.summary-table td.result-msg.is-warn { color: #ffc36b; }
+.summary-empty {
+  padding: 30px 14px;
+  text-align: center;
+  color: var(--dim2);
+}
+.summary-empty[hidden] { display: none; }
 
 /* 更新说明：Release body 原样显示，长了就滚 */
 .upd-notes {

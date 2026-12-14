@@ -35,9 +35,18 @@ def _mk(cfg, log):
     return game, cap, matcher, dev
 
 
+def setup_logging(cfg):
+    log_cfg = cfg.get("logging") or {}
+    return setup(
+        str(log_cfg.get("level", "INFO")),
+        str(ROOT / str(log_cfg.get("dir", "logs"))),
+        log_cfg.get("retention_days", 7),
+    )
+
+
 def cmd_probe() -> int:
     cfg = bootstrap.load_config(ROOT)
-    log = setup("INFO", str(ROOT / "logs"))
+    log = setup_logging(cfg)
     print(BOOT)
     game, cap, matcher, dev = _mk(cfg, log)
 
@@ -88,7 +97,7 @@ def cmd_probe() -> int:
 
 def cmd_shot() -> int:
     cfg = bootstrap.load_config(ROOT)
-    log = setup("INFO", str(ROOT / "logs"))
+    log = setup_logging(cfg)
     game, cap, matcher, dev = _mk(cfg, log)
     if not game.prepare(force=True):
         print(f"连不上画面：{game.hint}")
@@ -140,7 +149,7 @@ def cmd_run(keys: list[str], dry: bool) -> int:
         want = jobs
 
     cfg = bootstrap.load_config(ROOT)
-    log = setup("INFO", str(ROOT / "logs"))
+    log = setup_logging(cfg)
     game, cap, matcher, dev = _mk(cfg, log)
     if dry:
         dev.tap = lambda x, y, jitter=True: log.info(f"  [dry] tap ({x},{y})")

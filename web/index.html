@@ -122,7 +122,11 @@
     <div class="logbar" id="logBar">
       <div class="log-head">
         <span>运行日志</span>
-        <span class="summary" id="summary"></span>
+        <span class="log-tools">
+          <button class="link" id="btnRunSummary" type="button" hidden>本次统计</button>
+          <button class="summary summary-btn" id="summary" type="button"
+                  title="点击查看本次执行统计" hidden></button>
+        </span>
       </div>
       <div class="log" id="log"></div>
     </div>
@@ -213,6 +217,40 @@
       <span class="grow"></span>
       <button class="btn ghost" id="quitCancel">取消</button>
       <button class="btn danger" id="quitOk">退出程序</button>
+    </div>
+  </div>
+</div>
+
+<div id="runSummaryDlg" class="dlg" hidden>
+  <div class="dlg-box summary-box" role="dialog" aria-modal="true"
+       aria-labelledby="runSummaryTitle">
+    <div class="dlg-head">
+      <span id="runSummaryTitle">本次执行统计</span>
+      <button class="del" id="runSummaryClose" type="button" title="关闭">×</button>
+    </div>
+    <div class="summary-overview">
+      <span id="runSummaryCounts" class="summary-counts"></span>
+      <span class="grow"></span>
+      <span id="runSummaryDuration" class="mono"></span>
+    </div>
+    <div id="runSummaryAborted" class="summary-aborted" hidden></div>
+    <div class="summary-table-wrap">
+      <table class="summary-table">
+        <thead>
+          <tr>
+            <th class="col-task">任务</th>
+            <th class="col-status">状态</th>
+            <th class="col-count">次数 / 结果</th>
+            <th class="col-msg">说明</th>
+          </tr>
+        </thead>
+        <tbody id="runSummaryRows"></tbody>
+      </table>
+      <div id="runSummaryEmpty" class="summary-empty" hidden>暂无任务结果</div>
+    </div>
+    <div class="dlg-foot">
+      <span class="grow"></span>
+      <button class="btn primary" id="runSummaryOk" type="button">关闭</button>
     </div>
   </div>
 </div>

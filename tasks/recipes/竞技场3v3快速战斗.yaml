@@ -6,12 +6,18 @@ steps:
 - tap_img:
     target: rec_竞技场3v3快速战斗_02
     timeout: 6
+    safety: safe
+    event: nav_adventure
 - tap_img:
     target: rec_竞技场3v3快速战斗_03
     timeout: 6
+    safety: safe
+    event: nav_arena_entry
 - tap_img:
     target: rec_竞技场3v3快速战斗_04
     timeout: 6
+    safety: safe
+    event: nav_arena_3v3
 - if:
     target: rec_竞技场3v3快速战斗_05
     threshold: 0.9
@@ -41,6 +47,12 @@ steps:
 - tap_img:
     target: rec_竞技场3v3快速战斗_09
     timeout: 6
-- tap_img:
-    target: rec_竞技场3v3快速战斗_10
-    timeout: 6
+    safety: consume
+    event: arena3_skip_confirm
+# MAX 确认后会直接跳到战绩页。必须看到“纪录”选中页签才接受本轮完成；
+# 等待超时则保留现场，不重点 MAX/确定，避免结果未知时再次消耗。
+- wait:
+    target: arena_record_tab
+    threshold: 0.90
+    timeout: 30
+- home

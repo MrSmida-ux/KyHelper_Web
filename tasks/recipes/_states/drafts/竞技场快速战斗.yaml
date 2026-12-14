@@ -1,0 +1,416 @@
+# 离线推断草案：只有 draft: true 时工具才会更新。
+# consumable=unknown；needs_sample=true 的事件不得据此获得消耗点击权限。
+schema_version: 1
+generator: tools/learn_events.py
+draft: true
+recipe: tasks/recipes/竞技场快速战斗.yaml
+key: 竞技场快速战斗
+name: 竞技场1v1快速战斗
+evidence: inferred
+consumable: unknown
+needs_sample: true
+notice: 仅由相邻 YAML 步骤推断；未获得消耗动作授权，采样确认前禁止自动点击。
+events:
+- id: e001
+  evidence: inferred
+  consumable: unknown
+  needs_sample: true
+  sample_reasons:
+  - no_post_click_result_screenshot
+  step: 2
+  step_path: main[1]
+  branch: main
+  action: tap_img
+  target: rec_竞技场快速战斗_01
+  at:
+  - 1292
+  - 1357
+  click_offset:
+  - 0
+  - 0
+  region: null
+  optional: false
+  outcome_candidates:
+  - template: rec_竞技场快速战斗_02
+    step: 3
+    step_path: main[2]
+    op: tap_img
+    relation: next_visual_step_in_same_branch
+    evidence: inferred
+  source:
+    recipe: tasks/recipes/竞技场快速战斗.yaml
+    step_path: main[1]
+  adjacent:
+    previous:
+      step: 1
+      step_path: main[0]
+      op: home
+      targets: []
+    immediately_next:
+      step: 3
+      step_path: main[2]
+      op: tap_img
+      targets: &id001
+      - rec_竞技场快速战斗_02
+    outcome:
+      step: 3
+      step_path: main[2]
+      op: tap_img
+      targets: *id001
+    skipped_transient_steps: []
+  timeout: 6
+- id: e002
+  evidence: inferred
+  consumable: unknown
+  needs_sample: true
+  sample_reasons:
+  - no_post_click_result_screenshot
+  step: 3
+  step_path: main[2]
+  branch: main
+  action: tap_img
+  target: rec_竞技场快速战斗_02
+  at:
+  - 780
+  - 1115
+  click_offset:
+  - 0
+  - 0
+  region: null
+  optional: false
+  outcome_candidates:
+  - template: rec_竞技场快速战斗_03
+    step: 4
+    step_path: main[3]
+    op: tap_img
+    relation: next_visual_step_in_same_branch
+    evidence: inferred
+  source:
+    recipe: tasks/recipes/竞技场快速战斗.yaml
+    step_path: main[2]
+  adjacent:
+    previous:
+      step: 2
+      step_path: main[1]
+      op: tap_img
+      targets:
+      - rec_竞技场快速战斗_01
+    immediately_next:
+      step: 4
+      step_path: main[3]
+      op: tap_img
+      targets: &id002
+      - rec_竞技场快速战斗_03
+    outcome:
+      step: 4
+      step_path: main[3]
+      op: tap_img
+      targets: *id002
+    skipped_transient_steps: []
+  timeout: 6
+- id: e003
+  evidence: inferred
+  consumable: unknown
+  needs_sample: true
+  sample_reasons:
+  - no_post_click_result_screenshot
+  step: 4
+  step_path: main[3]
+  branch: main
+  action: tap_img
+  target: rec_竞技场快速战斗_03
+  at:
+  - 900
+  - 703
+  click_offset:
+  - 0
+  - 0
+  region: null
+  optional: false
+  outcome_candidates:
+  - template: rec_竞技场快速战斗_04
+    step: 5
+    step_path: main[4]
+    op: if
+    relation: next_visual_step_in_same_branch
+    evidence: inferred
+  source:
+    recipe: tasks/recipes/竞技场快速战斗.yaml
+    step_path: main[3]
+  adjacent:
+    previous:
+      step: 3
+      step_path: main[2]
+      op: tap_img
+      targets: *id001
+    immediately_next:
+      step: 5
+      step_path: main[4]
+      op: if
+      targets: &id003
+      - rec_竞技场快速战斗_04
+    outcome:
+      step: 5
+      step_path: main[4]
+      op: if
+      targets: *id003
+    skipped_transient_steps: []
+  timeout: 6
+- id: e004
+  evidence: inferred
+  consumable: unknown
+  needs_sample: true
+  sample_reasons:
+  - no_post_click_result_screenshot
+  step: 2
+  step_path: main[4].then[1]
+  branch: main[4].then
+  action: tap_img
+  target: rec_竞技场快速战斗_04
+  at:
+  - 827
+  - 821
+  click_offset:
+  - 0
+  - 0
+  region: null
+  optional: false
+  outcome_candidates:
+  - template: rec_竞技场快速战斗_05
+    step: 3
+    step_path: main[4].then[2]
+    op: tap_img
+    relation: next_visual_step_in_same_branch
+    evidence: inferred
+  source:
+    recipe: tasks/recipes/竞技场快速战斗.yaml
+    step_path: main[4].then[1]
+  adjacent:
+    previous:
+      step: 1
+      step_path: main[4].then[0]
+      op: note
+      targets: []
+    immediately_next:
+      step: 3
+      step_path: main[4].then[2]
+      op: tap_img
+      targets: &id004
+      - rec_竞技场快速战斗_05
+    outcome:
+      step: 3
+      step_path: main[4].then[2]
+      op: tap_img
+      targets: *id004
+    skipped_transient_steps: []
+  timeout: 6
+- id: e005
+  evidence: inferred
+  consumable: unknown
+  needs_sample: true
+  sample_reasons:
+  - no_post_click_result_screenshot
+  - no_adjacent_outcome_template
+  step: 3
+  step_path: main[4].then[2]
+  branch: main[4].then
+  action: tap_img
+  target: rec_竞技场快速战斗_05
+  at:
+  - 1250
+  - 1068
+  click_offset:
+  - 0
+  - 0
+  region: null
+  optional: false
+  outcome_candidates: []
+  source:
+    recipe: tasks/recipes/竞技场快速战斗.yaml
+    step_path: main[4].then[2]
+  adjacent:
+    previous:
+      step: 2
+      step_path: main[4].then[1]
+      op: tap_img
+      targets:
+      - rec_竞技场快速战斗_04
+    immediately_next: null
+    outcome: null
+    skipped_transient_steps: []
+  timeout: 8
+- id: e006
+  evidence: inferred
+  consumable: unknown
+  needs_sample: true
+  sample_reasons:
+  - no_post_click_result_screenshot
+  step: 6
+  step_path: main[5]
+  branch: main
+  action: tap_img
+  target: rec_竞技场快速战斗_06
+  at:
+  - 742
+  - 1127
+  click_offset:
+  - 0
+  - 0
+  region: null
+  optional: false
+  outcome_candidates:
+  - template: rec_竞技场快速战斗_07
+    step: 7
+    step_path: main[6]
+    op: tap_img
+    relation: next_visual_step_in_same_branch
+    evidence: inferred
+  source:
+    recipe: tasks/recipes/竞技场快速战斗.yaml
+    step_path: main[5]
+  adjacent:
+    previous: null
+    immediately_next:
+      step: 7
+      step_path: main[6]
+      op: tap_img
+      targets: &id005
+      - rec_竞技场快速战斗_07
+    outcome:
+      step: 7
+      step_path: main[6]
+      op: tap_img
+      targets: *id005
+    skipped_transient_steps: []
+  timeout: 6
+- id: e007
+  evidence: inferred
+  consumable: unknown
+  needs_sample: true
+  sample_reasons:
+  - no_post_click_result_screenshot
+  step: 7
+  step_path: main[6]
+  branch: main
+  action: tap_img
+  target: rec_竞技场快速战斗_07
+  at:
+  - 1715
+  - 677
+  click_offset:
+  - 0
+  - 0
+  region: null
+  optional: false
+  outcome_candidates:
+  - template: rec_竞技场快速战斗_08
+    step: 8
+    step_path: main[7]
+    op: tap_img
+    relation: next_visual_step_in_same_branch
+    evidence: inferred
+  source:
+    recipe: tasks/recipes/竞技场快速战斗.yaml
+    step_path: main[6]
+  adjacent:
+    previous:
+      step: 6
+      step_path: main[5]
+      op: tap_img
+      targets:
+      - rec_竞技场快速战斗_06
+    immediately_next:
+      step: 8
+      step_path: main[7]
+      op: tap_img
+      targets: &id006
+      - rec_竞技场快速战斗_08
+    outcome:
+      step: 8
+      step_path: main[7]
+      op: tap_img
+      targets: *id006
+    skipped_transient_steps: []
+  timeout: 6
+- id: e008
+  evidence: inferred
+  consumable: unknown
+  needs_sample: true
+  sample_reasons:
+  - no_post_click_result_screenshot
+  step: 8
+  step_path: main[7]
+  branch: main
+  action: tap_img
+  target: rec_竞技场快速战斗_08
+  at:
+  - 1514
+  - 1047
+  click_offset:
+  - 0
+  - 0
+  region: null
+  optional: false
+  outcome_candidates:
+  - template: rec_竞技场快速战斗_09
+    step: 9
+    step_path: main[8]
+    op: tap_img
+    relation: next_visual_step_in_same_branch
+    evidence: inferred
+  source:
+    recipe: tasks/recipes/竞技场快速战斗.yaml
+    step_path: main[7]
+  adjacent:
+    previous:
+      step: 7
+      step_path: main[6]
+      op: tap_img
+      targets: *id005
+    immediately_next:
+      step: 9
+      step_path: main[8]
+      op: tap_img
+      targets: &id007
+      - rec_竞技场快速战斗_09
+    outcome:
+      step: 9
+      step_path: main[8]
+      op: tap_img
+      targets: *id007
+    skipped_transient_steps: []
+  timeout: 6
+- id: e009
+  evidence: inferred
+  consumable: unknown
+  needs_sample: true
+  sample_reasons:
+  - no_post_click_result_screenshot
+  - no_adjacent_outcome_template
+  step: 9
+  step_path: main[8]
+  branch: main
+  action: tap_img
+  target: rec_竞技场快速战斗_09
+  at:
+  - 85
+  - 78
+  click_offset:
+  - 0
+  - 0
+  region: null
+  optional: false
+  outcome_candidates: []
+  source:
+    recipe: tasks/recipes/竞技场快速战斗.yaml
+    step_path: main[8]
+  adjacent:
+    previous:
+      step: 8
+      step_path: main[7]
+      op: tap_img
+      targets: *id006
+    immediately_next: null
+    outcome: null
+    skipped_transient_steps: []
+  timeout: 6

@@ -189,6 +189,32 @@ class Matcher:
         self._scaled[key] = g
         return g
 
+    def recorded_click(self, name: str, match: Match, at) -> tuple[int, int] | None:
+        """把录制 YAML 的绝对点击点 at 换算到当前匹配位置。
+
+        at 是 2560×1440 基准坐标，模板 JSON 的 x/y 是当时裁切原点。只有 at
+        确实落在该模板裁切框内才采用，防止手工编辑的异常坐标点到别处。
+        """
+        if not isinstance(at, (list, tuple)) or len(at) < 2:
+            return None
+        try:
+            self._load(name)
+            self._ref_for(name)          # 首次使用时加载同名 .json 元数据
+            info = self._meta.get(name) or {}
+            ox, oy = int(info["x"]), int(info["y"])
+            tw = int(self._gray[name].shape[1])
+            th = int(self._gray[name].shape[0])
+            ax, ay = int(at[0]), int(at[1])
+            if not (ox <= ax <= ox + tw and oy <= ay <= oy + th):
+                return None
+            sx = match.w / max(1, tw)
+            sy = match.h / max(1, th)
+            x = int(round(match.x + (ax - ox) * sx))
+            y = int(round(match.y + (ay - oy) * sy))
+            return x, y
+        except (KeyError, TypeError, ValueError, OSError, cv2.error):
+            return None
+
     # ------------------------------------------------------------ 匹配
     def _match_at(self, gray_area: np.ndarray, tpl: np.ndarray) -> tuple[float, tuple[int, int]]:
         if float(tpl.std()) < 1e-3:            # 纯色模板用 CCOEFF 会出 nan

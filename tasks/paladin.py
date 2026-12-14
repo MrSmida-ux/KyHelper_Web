@@ -179,7 +179,7 @@ def _ensure_bond_tab(dev: Device) -> bool:
 
 
 # ---------------------------------------------------------------- 送礼
-def _send_candy(dev: Device, m) -> bool:
+def _send_candy(dev: Device, m, character: int = 1) -> bool:
     """点糖果 → 「赠送礼物」弹窗 → 确定 →（可能再一层「羁绊+1」）→ 等礼物列表回来。"""
     dev.tap(m.cx, m.cy)
     ok = _wait_ok(dev, 8)
@@ -188,26 +188,27 @@ def _send_candy(dev: Device, m) -> bool:
         dev.log.warning("  点了糖果但没弹出「赠送礼物」（现场截图在 logs/shots）")
         return False
 
-    dev.tap(ok.cx, ok.cy)
+    dev.count_attempt(name="gift")
+    dev.tap(ok.cx, ok.cy,
+            attempt_id=dev.attempt_id("paladin_gift_confirm", character),
+            safety="consume", event="paladin_gift_confirm", target=ok.name)
     # 先确认弹窗真的关掉了，再判「礼物列表回来了」。弹窗就压在礼物列表上面，
     # 弹窗没关就去找糖果，会在半透明遮罩底下命中一个「假回来」，白高兴。
     closed = _wait_ok_gone(dev, 5)
     if not closed:
-        # 点完确定又冒一层「羁绊+1」结果提示是现在的常态（按钮换成米金款），
-        # 直接再点一次就行；如果这次是数量没调对，顺手把 MIN / + 也点一遍。
-        dev.log.info("  还有一层[确定]（多半是「羁绊+1」结果提示），再点一次")
-        for name in (BTN_MIN, BTN_PLUS):
-            b = _find(dev, name, NUM_BOX, 0.90)
-            if b is not None:
-                dev.tap(b.cx, b.cy)
-                time.sleep(0.45)
-        b = _find_ok(dev)
+        # 只处理明确的第二层结果按钮（米金款）。橙色确定可能仍属于第一层，
+        # 再点会重复送礼；MIN/PLUS 更不能在结果不明时乱调数量。
+        b = _find(dev, BTN_OK2, OK_BOX, 0.90)
         if b is not None:
-            dev.tap(b.cx, b.cy)
-        closed = _wait_ok_gone(dev, 8)
+            dev.log.info("  出现第二层「羁绊+1」结果确定，关闭它")
+            dev.tap(b.cx, b.cy,
+                    attempt_id=dev.attempt_id("paladin_gift_result", character),
+                    safety="consume", event="paladin_gift_result_ok", target=BTN_OK2)
+            closed = _wait_ok_gone(dev, 8)
     if not closed:
+        dev.count_unknown(name="gift")
         dev.dump("gift_dialog_stuck")
-        dev.log.warning("  点了确定但弹窗没关（现场截图在 logs/shots）")
+        dev.log.warning("  点了确定但弹窗没关；送礼结果未知，不再补点或调整数量")
         return False
 
     # 送出去后有一次花瓣演出，礼物列表回来才算真的成功
@@ -217,8 +218,9 @@ def _send_candy(dev: Device, m) -> bool:
         if _find(dev, CANDY, GIFT_BOX, 0.86) is not None:
             return True
         time.sleep(0.4)
+    dev.count_unknown(name="gift")
     dev.dump("gift_not_closed")
-    dev.log.warning("  点了确定，但礼物列表没回来（现场截图在 logs/shots）")
+    dev.log.warning("  点了确定，但礼物列表没回来；不继续换角色或补点")
     return False
 
 
@@ -235,6 +237,8 @@ def _next_character(dev: Device) -> bool:
 
 # ---------------------------------------------------------------- 任务
 def job_paladin_gift(dev: Device) -> None:
+    if dev.current_result is not None:
+        dev.current_result.set_plan(1, "gift")
     if not ensure_home(dev):
         raise NotFound("回不到主页，可能卡在某个弹窗里")
 
@@ -282,8 +286,9 @@ def job_paladin_gift(dev: Device) -> None:
         candy = _find(dev, CANDY, GIFT_BOX, 0.88)
         if candy is not None:
             dev.log.info(f"  第 {i} 个角色有糖果，送 1 个")
-            if _send_candy(dev, candy):
+            if _send_candy(dev, candy, i):
                 done += 1
+                dev.count_done(name="gift")
                 dev.log.info("  ✓ 已送出 1 个糖果")
                 break
             # 弹窗没走完就别再往下试了：这时候页面上压着一层弹窗，
@@ -301,6 +306,7 @@ def job_paladin_gift(dev: Device) -> None:
             break
 
     if not done:
+        dev.count_stop("没有可送糖果的角色，或送礼结果未确认", "gift")
         msg = f"试了 {len(skipped)} 个角色都送不了糖果：{'、'.join(skipped)}"
         dev.notify(msg + "，本轮先跳过")
         ensure_home(dev)

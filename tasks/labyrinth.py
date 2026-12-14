@@ -1099,8 +1099,12 @@ def _run_skip(dev: Device) -> None:
     if not steps:
         raise NotFound("跳过流程里没有任何步骤")
     dev.log.info(f"  迷宫挑战·跳过：走录制流程 {len(steps)} 步")
+    if dev.current_result is not None:
+        dev.current_result.set_plan(1, "maze_run")
+    dev.count_attempt(name="maze_run")
     recipe.exec_steps(dev, steps, dev.log)
-    dev.log.info("  ✓ 迷宫挑战·跳过 完成")
+    dev.count_done(name="maze_run")
+    dev.log.info("  ✓ 迷宫挑战·跳过 完成（按录制流程走完，明天实机核对通关画面）")
 
 
 def job_labyrinth(dev: Device, opts: dict | None = None) -> None:
@@ -1129,6 +1133,9 @@ def job_labyrinth(dev: Device, opts: dict | None = None) -> None:
     except (ValueError, TypeError, IndexError):
         rerolls = 10
     max_floors = 5 if difficulty == "hard" else 3
+    if dev.current_result is not None:
+        dev.current_result.set_plan(1, "maze_run")
+        dev.current_result.set_plan(None, "floors")
 
     dev.log.info(f"  迷宫挑战·手动：目标[{KING_LABEL.get(target, target)}]，"
                  f"{'Hard(5层)' if difficulty == 'hard' else 'Normal(3层)'}，"
@@ -1186,6 +1193,7 @@ def job_labyrinth(dev: Device, opts: dict | None = None) -> None:
         if not play_floor(dev, buff_type):
             dev.notify(f"迷宫：第{floor}层打房失败，请看一眼现场")
             raise NotFound(f"第{floor}层打房卡住")
+        dev.count_done(name="floors")
         dev.log.info(f"  ✓ 第 {floor} 层完成")
         # 迷宫结束（最后一层 BOSS 打完 / 已经把我们丢回冒险页）：
         # 千万别再去找「前往下层」—— 那会对着冒险页上 (1274,1070) 的关卡图标乱点。
@@ -1198,6 +1206,7 @@ def job_labyrinth(dev: Device, opts: dict | None = None) -> None:
     if _maze_over(dev):
         dev.log.info("  通关，回到冒险页")
         _tap(dev, 373, 1345, settle=2.5)
+    dev.count_done(name="maze_run")
     if ensure_home(dev):
         dev.log.info("  ✓ 迷宫挑战全部通关，已回主页")
     else:

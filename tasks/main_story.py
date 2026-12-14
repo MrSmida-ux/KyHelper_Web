@@ -16,9 +16,11 @@ from __future__ import annotations
 import re
 import time
 
+from core.counts import CountSpec
 from core.device import Device, NotFound, Skipped
-from core.flows import cancel_ap_refill, ensure_home, is_home
-from .sweep import set_count, use_point
+from core.flows import (cancel_ap_refill, ensure_home, is_home, is_connecting,
+                        wait_connecting)
+from .sweep import close_sweep_result, set_count, use_point
 
 REF_W = 2560
 # Hard 章节节点地图的三个节节点中心（基准 2560×1440）
@@ -47,9 +49,9 @@ CHAPTER_OPTION = {
     "hint": "Hard 用：章-节-关，如 16-3-3（章1~99、节1~3、关1~3）",
 }
 SWEEP_OPTION = {
-    "key": "sweeps", "label": "扫荡次数", "type": "number",
-    "min": 1, "max": 99, "default": [5],
-    "hint": "本次最多打几次（扫荡和挑战都算）。每次 AP×10，体力有限设小点",
+    "key": "sweeps", "label": "次数/安全上限", "type": "number",
+    "min": 1, "max": 99, "default": [5], "count_mode": True,
+    "hint": "指定/最少=目标次数；最大=安全上限，AP/券不足或关卡结束提前收工。不自动购买体力",
 }
 
 
@@ -96,20 +98,57 @@ def parse_chapter(text: str) -> tuple[int, int, int]:
 
 # ---------------------------------------------------------------- 导航
 def enter_story_page(dev: Device) -> bool:
-    """主页 → 冒险 → 主线故事页。"""
+    """主页 → 冒险 → 主线故事页，每一步都确认实际所在页面。
+
+    旧逻辑只在开头点一次[冒险]；点击被窗口最小化/恢复吞掉后，画面仍在主页，
+    后续却反复找 MAIN STORY 并按返回，三次重试永远不会重新点[冒险]。
+    """
     if not ensure_home(dev):
         return False
-    if not dev.tap_img("tab_adventure", timeout=10):
-        raise NotFound("底部导航没找到[冒险]")
-    dev.wait_stable(timeout=6)
     for attempt in range(3):
-        if dev.tap_img("btn_mainstory_entry", timeout=4):
-            dev.wait_stable(timeout=4)
+        dev.check_cancel()
+        dev.screen(True)
+        if is_connecting(dev) and not wait_connecting(dev, timeout=90):
+            raise NotFound("进入主线前 CONNECTING 超时，页面状态未知")
+        if dev.exists("title_mainstory", 0.82):
+            return True
+        entry = dev.find("btn_mainstory_entry", 0.85)
+        if entry is None:
+            on_adventure = (dev.matcher.has("title_adventure")
+                            and dev.exists("title_adventure", 0.88))
+            if is_home(dev) and not on_adventure:
+                dev.log.info(f"  仍在主页，重新点[冒险]（第 {attempt + 1} 次）")
+                if not dev.tap_img("tab_adventure", timeout=8, threshold=0.75,
+                                   safety="safe", event="nav_adventure"):
+                    raise NotFound("主页底部没找到[冒险]")
+            elif on_adventure:
+                dev.log.info("  已在冒险页，等待 MAIN STORY 入口加载")
+                if not _wait_exists(dev, "btn_mainstory_entry", 8):
+                    raise NotFound("冒险页已确认但 MAIN STORY 入口未出现，停止后续选关")
+            else:
+                # 已离开主页但还没看到冒险入口：可能是转场或通用弹窗。
+                dev.log.info("  等待冒险页标题/入口加载")
+                if not (_wait_exists(dev, "title_adventure", 5)
+                        or _wait_exists(dev, "btn_mainstory_entry", 3)):
+                    if is_connecting(dev):
+                        continue
+                    dev.dump("story_adventure_unknown")
+                    raise NotFound("已离开主页但无法确认冒险页，停止盲返回/盲点入口")
+            continue
+
+        dev.log.info(f"  找到 MAIN STORY @({entry.cx},{entry.cy})，进入主线")
+        dev.tap(entry.cx, entry.cy, safety="safe", event="nav_main_story",
+                target="btn_mainstory_entry")
+        deadline = time.time() + 12
+        while time.time() < deadline:
+            dev.check_cancel()
+            dev.screen(True)
+            if is_connecting(dev) and not wait_connecting(dev, timeout=90):
+                raise NotFound("进入主线时 CONNECTING 超时，页面状态未知")
             if dev.exists("title_mainstory", 0.82):
                 return True
-        dev.log.info(f"  没进主线页，清弹窗重试（第 {attempt + 1} 次）")
-        dev.back()
-        dev.wait_stable(timeout=3)
+            time.sleep(0.3)
+        dev.log.warning("  点了 MAIN STORY 但未确认主线标题，下一轮先识别当前页")
     return dev.exists("title_mainstory", 0.82)
 
 
@@ -343,7 +382,7 @@ def skip_cutscene(dev: Device) -> bool:
 # 扫荡数量调节条的实现放在 tasks/sweep.py（遗迹和主线共用一份）：
 # 热区偏上、连点被吞、数字刷新滞后、**数量会被记住**这四个坑都在那里处理。
 # 「+ 和 − 外观相似、模板互匹配 0.87」也在那边靠回读数字解决。
-def sweep_batch(dev: Device, count: int):
+def sweep_batch(dev: Device, count: int, attempt_id: str = ""):
     """在详情页一次性批量扫荡最多 count 次（扫荡券）。
 
     返回实际扫荡次数(int，可能因体力不足小于 count) / "fallback"（券不可用，改走挑战）
@@ -358,33 +397,49 @@ def sweep_batch(dev: Device, count: int):
     else:
         dev.log.info(f"  数量已调到 {n} 次")
     dev.tap(*use_point(dev))
-    if not (dev.exists("dlg_sweep_confirm", 0.82) or _wait_exists(dev, "dlg_sweep_confirm", 3)):
+    confirm_seen = (dev.exists("dlg_sweep_confirm", 0.82)
+                    or _wait_exists(dev, "dlg_sweep_confirm", 3))
+    if not confirm_seen:
         # AP 连一次都不够时会弹「AP回复」购买框 —— 取消，绝不买晶石
         if cancel_ap_refill(dev):
             dev.notify("体力不足，已取消晶石购买（未扣晶石），主线任务跳过")
             raise Skipped("体力不足，已取消购买 AP")
         return "fallback"
-    if not dev.tap_img("btn_sweep_ok", timeout=4):
-        return "fallback"
-    if not _wait_exists(dev, "title_gift_relic", 15):
-        shot = dev.dump("mainstory_sweep_no_result") if dev.save_on_fail else ""
-        dev.notify("扫荡后没出现结算页，可能体力不足，主线任务先跳过"
-                   + (f"（现场：{shot}）" if shot else ""))
-        raise Skipped("扫荡后没出现结算页，可能体力不足")
-    if not dev.tap_img("btn_gift_ok_relic", timeout=5):
-        dev.back()
-    dev.wait_stable(timeout=3)
+    if not dev.tap_img("btn_sweep_ok", timeout=4,
+                       attempt_id=attempt_id, safety="consume", event="main_story_sweep"):
+        # 确认框已出现，说明使用动作已把待扫荡清单打开。此时不能改走挑战：
+        # 第一次点击可能已受理，只是确认按钮晚到；再点挑战会形成第二种消耗。
+        dev.count_unknown(name="total")
+        shot = dev.dump("story_sweep_confirm_unclicked") if dev.save_on_fail else ""
+        raise NotFound("扫荡确认框已出现但未能点击确认，结果未知；"
+                       "禁止改走挑战或重复消耗，已停止"
+                       + (f"（现场：{shot}）" if shot else ""))
+    try:
+        state = close_sweep_result(
+            dev, timeout=20, attempt_id=f"{attempt_id}:result",
+            event="main_story_sweep_result_ok", detail_anchor="btn_story_back",
+            team_anchor="btn_story_teams")
+    except NotFound:
+        dev.count_unknown(name="total")
+        raise
+    if state != "confirmed":
+        # 已有奖励页证据但没抓到确认按钮：消耗很可能已发生，但不能按完整成功
+        # 继续补扫。返回 0 会让上层停止并保留未确认数量。
+        dev.count_unknown(name="total")
+        return 0
     return n
 
 
-def challenge_once(dev: Device) -> None:
+def challenge_once(dev: Device, attempt_id: str = "") -> None:
     """扫荡券用不了时走挑战：详情页[挑战] → 编队页[挑战] → 战斗 → 结算 → 领奖。
 
     注意是两级挑战按钮：详情页点一次进编队页，编队页还要再点一次才真正开打
     （编队页右下角红色[挑战]，btn_battle_start）。
     AP 不足时游戏会弹「AP回复」购买框 —— 只点取消、绝不买晶石，然后跳过任务。
     """
-    if not dev.tap_img("btn_story_challenge", timeout=6):
+    if not dev.tap_img("btn_story_challenge", timeout=6,
+                       attempt_id=f"{attempt_id}:detail" if attempt_id else "",
+                       safety="consume", event="main_story_challenge_detail"):
         raise NotFound("详情页没找到[挑战]")
     # 等「编队页」或「AP 回复购买框」二选一，别白等
     arrived = None
@@ -406,7 +461,9 @@ def challenge_once(dev: Device) -> None:
         # 编队页：再点一次[挑战]才真正开打
         dev.log.info("  编队页，点[挑战]开打")
         time.sleep(0.5)
-        dev.tap_img("btn_battle_start", timeout=5)
+        dev.tap_img("btn_battle_start", timeout=5,
+                    attempt_id=f"{attempt_id}:party" if attempt_id else "",
+                    safety="consume", event="main_story_challenge_party")
         dev.wait_stable(timeout=4)
     else:
         dev.log.warning("  没进编队页（可能体力不足或直接开打）")
@@ -422,9 +479,10 @@ def challenge_once(dev: Device) -> None:
         time.sleep(2)
     if not got:
         shot = dev.dump("mainstory_challenge_no_result") if dev.save_on_fail else ""
-        dev.notify("挑战后没看到结算页，可能体力不足，主线任务先跳过"
+        dev.count_unknown(name="total")
+        dev.notify("挑战后没看到结算页，结果未确认，停止后续消耗"
                    + (f"（现场：{shot}）" if shot else ""))
-        raise Skipped("挑战后没看到结算页，可能体力不足")
+        raise NotFound("挑战后没看到结算页，结果未知，已停止后续消耗")
     # Win 结算页 →「下一步」→ 战利品页（获得道具）
     if dev.tap_img("btn_next_step", timeout=8):
         dev.wait_stable(timeout=3)
@@ -446,7 +504,7 @@ def challenge_once(dev: Device) -> None:
         dev.back()
 
 
-def run_detail(dev: Device, times: int, counter: dict) -> None:
+def run_detail(dev: Device, times: int, counter: dict, objective: str = "total") -> None:
     """在详情页扫荡最多 times 次：一次性把数量调到目标值、确认一次，比分多遍快得多。
     扫荡券不可用则退回逐次挑战。数量调不上去（体力只够 1 次）就按单次扫，
     扫完标记体力见底，别再往后面的关卡白跑。
@@ -456,22 +514,29 @@ def run_detail(dev: Device, times: int, counter: dict) -> None:
         return
     dev.check_cancel()
     dev.log.info(f"  批量扫荡 {want} 次（一次确认）")
-    r = sweep_batch(dev, want)
+    dev.count_attempt(name=objective)
+    r = sweep_batch(dev, want, attempt_id=dev.attempt_id(f"story_sweep:{objective}", want))
     if r == "fallback":
         # 券用不了：退回逐次挑战（详情页[挑战] → 编队页[挑战] → 结算）
         dev.log.info("  扫荡券不可用，改用挑战")
-        for _ in range(want):
+        for i in range(want):
             if counter["done"] >= counter["limit"]:
                 break
             dev.check_cancel()
-            challenge_once(dev)
+            dev.count_attempt(name=objective)
+            challenge_once(dev, dev.attempt_id(f"story_fight:{objective}", i))
             counter["done"] += 1
-            dev.log.info(f"  已完成 {counter['done']}/{counter['limit']} 次")
+            dev.count_done(name=objective)
+            dev.count_done(name="total")
+            dev.log.info(f"  已完成 {counter['done']}/{counter['limit']} 次（全局）")
             if not dev.exists("btn_story_teams", 0.82):
                 break
     else:
         counter["done"] += r
-        dev.log.info(f"  已完成 {counter['done']}/{counter['limit']} 次")
+        dev.count_done(r, objective)
+        dev.count_done(r, "total")
+        dev.count_quantity(r, known=True, name=objective)
+        dev.log.info(f"  已完成 {counter['done']}/{counter['limit']} 次（全局）")
         if r < want:
             counter["exhausted"] = True
             dev.log.info(f"  体力只够 {r} 次，主线先收工")
@@ -485,11 +550,14 @@ def job_main_story(dev: Device, opts: dict) -> None:
     if isinstance(vals, list) and vals:
         chapter_raw = str(vals[0])
     ch, sec, lv = parse_chapter(chapter_raw)
-    limit = _count(opts, "sweeps", 5)
+    spec = CountSpec.from_options(opts, keys=("sweeps",), default=5,
+                                  objective="total", cap=99)
+    limit = spec.target
     counter = {"done": 0, "limit": limit}
+    dev.plan_count(spec, "total")
 
     dev.log.info(f"  主线：难度 {'/'.join(DIFF_LABEL[d] for d in diffs)} · "
-                 f"章节 {ch}-{sec}-{lv} · 最多 {limit} 次")
+                 f"章节 {ch}-{sec}-{lv} · {spec.describe()}")
 
     if not enter_story_page(dev):
         raise NotFound("没能进入主线故事页")
@@ -510,6 +578,9 @@ def job_main_story(dev: Device, opts: dict) -> None:
             if counter["done"] >= limit or counter.get("exhausted"):
                 break
             dev.check_cancel()
+            objective = f"{DIFF_LABEL[d]} {tch}-{tsec}-{tlv}"
+            if dev.current_result is not None:
+                dev.current_result.set_plan(None, objective)
             dev.log.info(f"    目标：{DIFF_LABEL[d]} {tch}-{tsec}-{tlv}")
             if not select_chapter(dev, tch, d):
                 dev.log.warning(f"    选章失败，跳过 {tch}-{tsec}-{tlv}")
@@ -520,7 +591,9 @@ def job_main_story(dev: Device, opts: dict) -> None:
                 dev.log.info("    剧情关，执行 SKIP")
                 if skip_cutscene(dev):
                     counter["done"] += 1
-                    dev.log.info(f"    剧情已跳过 {counter['done']}/{counter['limit']}")
+                    dev.count_done(name=objective)
+                    dev.count_done(name="total")
+                    dev.log.info(f"    剧情已跳过 {counter['done']}/{counter['limit']}（全局）")
                 else:
                     dev.log.warning("    剧情 SKIP 失败")
                 ensure_home(dev)
@@ -530,7 +603,7 @@ def job_main_story(dev: Device, opts: dict) -> None:
                 dev.back()
                 dev.wait_stable(timeout=2)
                 continue
-            run_detail(dev, limit - counter["done"], counter)
+            run_detail(dev, limit - counter["done"], counter, objective)
             # 没后续难度了就直接回主页 —— 底部导航亮着时点「首页」一步到位，
             # 比一层层按返回快（ensure_home 自己会先试点首页、点不到才 back）
             if counter["done"] >= limit or counter.get("exhausted"):
@@ -544,6 +617,10 @@ def job_main_story(dev: Device, opts: dict) -> None:
             dev.back()
             dev.wait_stable(timeout=2)
 
+    if counter.get("exhausted"):
+        dev.count_stop("AP/扫荡券不足或数量无法继续增加，提前收工", "total")
+    elif counter["done"] >= limit:
+        dev.count_stop(f"达到计划/安全上限 {limit} 次", "total")
     ensure_home(dev)
     dev.log.info(f"  主线任务结束，共执行 {counter['done']} 次")
 

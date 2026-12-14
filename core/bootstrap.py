@@ -31,7 +31,7 @@ DEFAULT = {
              "home_tab": "tab_home", "back_point": [70, 70]},
     "bot": {"poll_interval": 0.30, "default_timeout": 15, "save_on_fail": True},
     "ui": {"port": 8765, "preview_width": 1024, "fps_mode": "auto"},
-    "logging": {"level": "INFO", "dir": "logs"},
+    "logging": {"level": "INFO", "dir": "logs", "retention_days": 7},
 }
 
 

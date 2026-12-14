@@ -1,0 +1,148 @@
+# 离线推断草案：只有 draft: true 时工具才会更新。
+# consumable=unknown；needs_sample=true 的事件不得据此获得消耗点击权限。
+schema_version: 1
+generator: tools/learn_events.py
+draft: true
+recipe: tasks/recipes/同盟捐拜.yaml
+key: 同盟捐拜
+name: 同盟捐拜
+evidence: inferred
+consumable: unknown
+needs_sample: true
+notice: 仅由相邻 YAML 步骤推断；未获得消耗动作授权，采样确认前禁止自动点击。
+events:
+- id: e001
+  evidence: inferred
+  consumable: unknown
+  needs_sample: true
+  sample_reasons:
+  - no_post_click_result_screenshot
+  step: 2
+  step_path: main[1]
+  branch: main
+  action: tap_img
+  target: rec_同盟捐拜_01
+  at:
+  - 2073
+  - 1110
+  click_offset:
+  - 0
+  - 0
+  region: null
+  optional: false
+  outcome_candidates:
+  - template: rec_同盟捐拜_02
+    step: 3
+    step_path: main[2]
+    op: tap_img
+    relation: next_visual_step_in_same_branch
+    evidence: inferred
+  source:
+    recipe: tasks/recipes/同盟捐拜.yaml
+    step_path: main[1]
+  adjacent:
+    previous:
+      step: 1
+      step_path: main[0]
+      op: home
+      targets: []
+    immediately_next:
+      step: 3
+      step_path: main[2]
+      op: tap_img
+      targets: &id001
+      - rec_同盟捐拜_02
+    outcome:
+      step: 3
+      step_path: main[2]
+      op: tap_img
+      targets: *id001
+    skipped_transient_steps: []
+  timeout: 6
+- id: e002
+  evidence: inferred
+  consumable: unknown
+  needs_sample: true
+  sample_reasons:
+  - no_post_click_result_screenshot
+  step: 3
+  step_path: main[2]
+  branch: main
+  action: tap_img
+  target: rec_同盟捐拜_02
+  at:
+  - 942
+  - 1157
+  click_offset:
+  - 0
+  - 0
+  region: null
+  optional: false
+  outcome_candidates:
+  - template: rec_同盟捐拜_03
+    step: 4
+    step_path: main[3]
+    op: tap_img
+    relation: next_visual_step_in_same_branch
+    evidence: inferred
+  source:
+    recipe: tasks/recipes/同盟捐拜.yaml
+    step_path: main[2]
+  adjacent:
+    previous:
+      step: 2
+      step_path: main[1]
+      op: tap_img
+      targets:
+      - rec_同盟捐拜_01
+    immediately_next:
+      step: 4
+      step_path: main[3]
+      op: tap_img
+      targets: &id002
+      - rec_同盟捐拜_03
+    outcome:
+      step: 4
+      step_path: main[3]
+      op: tap_img
+      targets: *id002
+    skipped_transient_steps: []
+  timeout: 6
+- id: e003
+  evidence: inferred
+  consumable: unknown
+  needs_sample: true
+  sample_reasons:
+  - no_post_click_result_screenshot
+  - no_adjacent_outcome_template
+  step: 4
+  step_path: main[3]
+  branch: main
+  action: tap_img
+  target: rec_同盟捐拜_03
+  at:
+  - 1267
+  - 1284
+  click_offset:
+  - 0
+  - 0
+  region: null
+  optional: false
+  outcome_candidates: []
+  source:
+    recipe: tasks/recipes/同盟捐拜.yaml
+    step_path: main[3]
+  adjacent:
+    previous:
+      step: 3
+      step_path: main[2]
+      op: tap_img
+      targets: *id001
+    immediately_next:
+      step: 5
+      step_path: main[4]
+      op: home
+      targets: []
+    outcome: null
+    skipped_transient_steps: []
+  timeout: 6

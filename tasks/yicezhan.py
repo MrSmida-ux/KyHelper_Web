@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import time
 
+from core.counts import CountSpec
 from core.device import Device, NotFound, Skipped
 from core.flows import ensure_home
 
@@ -68,6 +69,13 @@ BUY_DIALOG = "dlg_buy_attempts"
 BUY_CANCEL = "btn_buy_cancel"
 # [取消] 的兜底坐标（左半屏那个）。右边的 [确定] 无论如何都不点。
 BUY_CANCEL_PT = (1056, 1150)
+
+COUNT_OPTION = {
+    "key": "times", "label": "次数/安全上限", "type": "number",
+    "min": 1, "max": MAX_ROUNDS, "default": [MAX_ROUNDS], "count_mode": True,
+    "default_mode": "max",
+    "hint": "默认最大可用：清空带感叹号的条目，最多 12 次；指定/最少模式达到目标后停止。不购买挑战次数",
+}
 
 NEEDS = [
     "tab_home", "tab_adventure",
@@ -401,11 +409,12 @@ def wait_battle(dev: Device) -> str:
 
 
 # ---------------------------------------------------------------- 打一场
-def challenge_once(dev: Device) -> None:
+def challenge_once(dev: Device, attempt_id: str = "") -> None:
     """详情页 → [挑战] → 编队页 → [挑战] → 打完 → 关掉结算。"""
     dev.log.info("  详情页点[挑战]，进编队")
     x, y = _xy(dev, *DETAIL_CHALLENGE)
-    dev.tap(x, y)
+    dev.tap(x, y, attempt_id=f"{attempt_id}:detail" if attempt_id else "",
+            safety="consume", event="yice_detail_challenge", target="DETAIL_CHALLENGE")
     # 次数刚好用完时这里也会弹「购买挑战次数」
     t0 = time.time()
     while time.time() - t0 < 25:
@@ -417,7 +426,9 @@ def challenge_once(dev: Device) -> None:
         time.sleep(0.5)
     dev.wait("title_party", timeout=10)
     dev.wait_stable(timeout=5)
-    if not dev.tap_img("btn_challenge", timeout=8, threshold=0.88):
+    if not dev.tap_img("btn_challenge", timeout=8, threshold=0.88,
+                       attempt_id=f"{attempt_id}:party" if attempt_id else "",
+                       safety="consume", event="yice_party_challenge"):
         raise NotFound("编队页没找到[挑战]")
     why = wait_battle(dev)
     if why == "no_start":
@@ -426,13 +437,14 @@ def challenge_once(dev: Device) -> None:
         raise Skipped("挑战没开始")
     if why == "timeout":
         dev.dump("yice_battle_timeout")
-        dev.notify(f"这场打了 {BATTLE_LIMIT:.0f} 秒还没结束，先跳过，麻烦你看一眼")
-        raise Skipped("战斗超时")
+        dev.count_unknown(name="yice")
+        dev.notify(f"这场打了 {BATTLE_LIMIT:.0f} 秒还没结束，停止后续消耗，麻烦你看一眼")
+        raise NotFound("战斗超时，结果未知，已停止后续挑战")
     dev.log.info("  战斗结束")
     close_results(dev)
 
 
-def skip_once(dev: Device) -> bool:
+def skip_once(dev: Device, attempt_id: str = "") -> bool:
     """点 [SKIP] 用当日最高分瞬间完成一次。返回是否真的出了结算。
 
     次数已经用完时游戏会弹「购买挑战次数」而不是结算 —— 那种情况按「没打成」处理。
@@ -441,7 +453,8 @@ def skip_once(dev: Device) -> bool:
     if m is None:
         return False
     dev.log.info(f"  点[SKIP] @({m.cx},{m.cy})")
-    dev.tap(m.cx, m.cy)
+    dev.tap(m.cx, m.cy, attempt_id=attempt_id,
+            safety="consume", event="yice_skip", target=SKIP)
     t0 = time.time()
     while time.time() - t0 < 15:
         dev.check_cancel()
@@ -460,15 +473,24 @@ def skip_once(dev: Device) -> bool:
 
 
 # ---------------------------------------------------------------- 任务
-def job_yice(dev: Device) -> None:
+def job_yice(dev: Device, opts: dict | None = None) -> None:
+    spec = CountSpec.from_options(opts, keys=("times",), default=MAX_ROUNDS,
+                                  default_mode="max", objective="yice", cap=MAX_ROUNDS)
+    limit = spec.target
+    dev.plan_count(spec, "yice")
+    dev.log.info(f"  次数计划：{spec.describe()}")
     enter_list(dev)
     n_badge = _badge_count(dev)
     dev.log.info(f"  已进入活动列表，{n_badge} 个条目带感叹号（= 今天还能打）" if n_badge
                  else "  已进入活动列表，没有条目带感叹号")
 
     done = 0
-    for _ in range(MAX_ROUNDS):
+    stop_reason = ""
+    for round_no in range(1, limit + 1):
         dev.check_cancel()
+        if done >= limit:
+            stop_reason = f"达到计划/安全上限 {limit} 次"
+            break
         if not on_list(dev) and not back_to_list(dev):
             raise NotFound("回不到异策战列表")
 
@@ -489,7 +511,9 @@ def job_yice(dev: Device) -> None:
                         break
                 time.sleep(0.8)
             if gone >= 2:
-                dev.log.info("  列表里已经没有带感叹号的条目了（回读确认 2 次）")
+                stop_reason = "列表已无带感叹号的可挑战条目"
+                dev.count_stop(stop_reason, "yice")
+                dev.log.info("  " + stop_reason + "（回读确认 2 次）")
                 break
             dev.log.warning("  刚才感叹号是假阴性（浮层/转场遮挡），继续找")
             b = _badge(dev)
@@ -514,9 +538,11 @@ def job_yice(dev: Device) -> None:
             raise Skipped("进不去异策战详情页")
         dev.wait_stable(timeout=2)
 
+        attempt_id = dev.attempt_id("yice", round_no)
+        dev.count_attempt(name="yice")
         if has_skip(dev) is not None:
             # 当天已经通关过一次，游戏给了 [SKIP]
-            if not skip_once(dev):
+            if not skip_once(dev, attempt_id=attempt_id):
                 # 没认出结算也不急着收工：先尽力把可能的结算页关掉、退回列表，
                 # 再看列表里还有没有感叹号决定继续还是停。上次这里直接 break，
                 # 结果还剩 1/3 次没打就收工了。
@@ -526,23 +552,35 @@ def job_yice(dev: Device) -> None:
                     dev.log.warning("  SKIP 后回不到列表，收工")
                     break
                 if _badge(dev) is None:
-                    dev.log.info("  SKIP 后列表里已经没有感叹号了，收工")
+                    stop_reason = "SKIP 未确认结算，返回列表后已无感叹号"
+                    dev.count_stop(stop_reason, "yice")
+                    dev.log.info("  " + stop_reason + "，收工")
                     break
-                dev.log.info("  SKIP 没认出结算，但列表还有感叹号，继续打")
-                continue
+                # 按钮已发出但没有结果证据，不能把它当失败重试，也不能继续
+                # 消耗下一个条目。保留现场并交给统一 unknown 统计。
+                dev.count_unknown(name="yice")
+                dev.count_stop("SKIP 后未确认结算，停止后续消耗", "yice")
+                raise Skipped("SKIP 结果未确认，已停止；请核对上一场是否已完成")
         else:
-            challenge_once(dev)
+            challenge_once(dev, attempt_id=attempt_id)
 
         done += 1
+        dev.count_done(name="yice")
         dev.log.info(f"  第 {done} 次完成")
         if not back_to_list(dev):
             dev.log.warning("  没能回到列表，下一轮再试")
 
     if not done:
+        if not stop_reason:
+            stop_reason = "没有完成任何一次挑战"
+            dev.count_stop(stop_reason, "yice")
         if not ensure_home(dev):
             raise NotFound("回不到主页")
-        raise Skipped("今天没有可打的异策战（列表里没有感叹号）")
+        raise Skipped(stop_reason or "今天没有可打的异策战（列表里没有感叹号）")
 
-    dev.log.info(f"  本轮共完成 {done} 次异策战")
+    if not stop_reason:
+        stop_reason = f"达到计划/安全上限 {limit} 次" if done >= limit else "列表处理结束"
+        dev.count_stop(stop_reason, "yice")
+    dev.log.info(f"  本轮共完成 {done} 次异策战（{stop_reason}）")
     if not ensure_home(dev):
         raise NotFound("打完了但回不到主页")

@@ -14,9 +14,11 @@ from __future__ import annotations
 
 import time
 
+from core.counts import CountSpec
 from core.device import Device, NotFound, Skipped
-from core.flows import cancel_ap_refill, ensure_home
-from .sweep import set_count, use_point
+from core.flows import (cancel_ap_refill, ensure_home, is_home, is_connecting,
+                        wait_connecting)
+from .sweep import close_sweep_result, set_count, use_point
 
 REF_W = 2560
 # 难度页每行右端的箭头 x（基准 2560 宽）。点这里才会进详情页。
@@ -84,9 +86,9 @@ ABIL_OPTION = _choice_option("abils", "碎片能力", "只对碎片遗迹生效�
 DIFF_OPTION = _choice_option("diffs", "难度", "全选 = 初中上特超都打", DIFFS)
 # 数值输入型选项（前端渲染成输入框，见 web/app.js 的 type==='number' 分支）
 SWEEP_OPTION = {
-    "key": "sweeps", "label": "扫荡次数", "type": "number",
-    "min": 1, "max": 99, "default": [5],
-    "hint": "本次任务最多打几次（扫荡和挑战都算）。每次消耗 AP×10，体力有限就设小一点",
+    "key": "sweeps", "label": "次数/安全上限", "type": "number",
+    "min": 1, "max": 99, "default": [5], "count_mode": True,
+    "hint": "指定/最少=目标次数；最大=安全上限，AP/券不足或目标打完提前收工。每次消耗 AP×10，不自动购买",
 }
 
 
@@ -125,22 +127,50 @@ def _wait_exists(dev: Device, tpl: str, seconds: float) -> bool:
 
 # ---------------------------------------------------------------- 导航
 def enter_relic_page(dev: Device) -> bool:
-    """主页 → 冒险 → 遗迹选择页。冒险页偶尔弹活动公告，清掉再点。"""
+    """主页 → 冒险 → 遗迹选择页，逐步确认状态，点击被吞时从当前页重试。"""
     if not ensure_home(dev):
         return False
-    if not dev.tap_img("tab_adventure", timeout=10):
-        raise NotFound("底部导航没找到[冒险]")
-    dev.wait_stable(timeout=6)
-
-    # 点遗迹入口。被活动弹窗挡住时按返回清掉再试（最多 3 轮）
     for attempt in range(3):
-        if dev.tap_img("btn_relic_entry", timeout=4):
-            dev.wait_stable(timeout=4)
+        dev.check_cancel()
+        dev.screen(True)
+        if is_connecting(dev) and not wait_connecting(dev, timeout=90):
+            raise NotFound("进入遗迹前 CONNECTING 超时，页面状态未知")
+        if dev.exists("title_relic", 0.82) or dev.exists("card_relic_crystal", 0.82):
+            return True
+        entry = dev.find("btn_relic_entry", 0.85)
+        if entry is None:
+            on_adventure = (dev.matcher.has("title_adventure")
+                            and dev.exists("title_adventure", 0.88))
+            if is_home(dev) and not on_adventure:
+                dev.log.info(f"  仍在主页，重新点[冒险]（第 {attempt + 1} 次）")
+                if not dev.tap_img("tab_adventure", timeout=8, threshold=0.75,
+                                   safety="safe", event="nav_adventure"):
+                    raise NotFound("主页底部没找到[冒险]")
+            elif on_adventure:
+                if not _wait_exists(dev, "btn_relic_entry", 8):
+                    raise NotFound("冒险页已确认但遗迹入口未出现，停止后续选卡")
+            else:
+                if not (_wait_exists(dev, "title_adventure", 5)
+                        or _wait_exists(dev, "btn_relic_entry", 3)):
+                    if is_connecting(dev):
+                        continue
+                    dev.dump("relic_adventure_unknown")
+                    raise NotFound("已离开主页但无法确认冒险页，停止盲返回/盲点入口")
+            continue
+
+        dev.log.info(f"  找到遗迹入口 @({entry.cx},{entry.cy})，进入遗迹")
+        dev.tap(entry.cx, entry.cy, safety="safe", event="nav_relic",
+                target="btn_relic_entry")
+        deadline = time.time() + 12
+        while time.time() < deadline:
+            dev.check_cancel()
+            dev.screen(True)
+            if is_connecting(dev) and not wait_connecting(dev, timeout=90):
+                raise NotFound("进入遗迹时 CONNECTING 超时，页面状态未知")
             if dev.exists("title_relic", 0.82) or dev.exists("card_relic_crystal", 0.82):
                 return True
-        dev.log.info(f"  没进遗迹页，清弹窗重试（第 {attempt + 1} 次）")
-        dev.back()
-        dev.wait_stable(timeout=3)
+            time.sleep(0.3)
+        dev.log.warning("  点了遗迹入口但未确认遗迹页，下一轮先识别当前页")
     return dev.exists("title_relic", 0.82) or dev.exists("card_relic_crystal", 0.82)
 
 
@@ -197,9 +227,18 @@ def tap_difficulty(dev: Device, diff: str) -> bool:
         dev.log.warning(f"  难度页没找到[{DIFF_LABEL[diff]}]")
         return False
     # 关键：必须点行右端箭头，点行中间没反应
-    dev.tap(_scale(dev, DIFF_ARROW_X), m.cy)
-    dev.wait_stable(timeout=4)
-    return dev.exists("btn_teams_relic", 0.82)
+    dev.tap(_scale(dev, DIFF_ARROW_X), m.cy, safety="safe",
+            event="nav_ruins_difficulty", target=tpl)
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        dev.check_cancel()
+        dev.screen(True)
+        if is_connecting(dev) and not wait_connecting(dev, timeout=90):
+            return False
+        if dev.exists("btn_teams_relic", 0.82):
+            return True
+        time.sleep(0.3)
+    return False
 
 
 # ---------------------------------------------------------------- 详情页
@@ -207,7 +246,7 @@ def tap_difficulty(dev: Device, diff: str) -> bool:
 # 热区偏上、连点被吞、数字刷新滞后、**数量会被记住**这四个坑都在那里处理。
 # 这里最关键的一条：不管这次扫几次，都要先把数量归 1 —— 否则上一次设的 2
 # 会一直留着，每次点「使用2个」就是扫 2 次。
-def sweep_batch(dev: Device, count: int):
+def sweep_batch(dev: Device, count: int, attempt_id: str = ""):
     """详情页一次性批量扫荡最多 count 次。
     返回实际次数(int，体力不足时小于 count) / "fallback"（券不可用）/ 抛 Skipped。
     """
@@ -223,32 +262,45 @@ def sweep_batch(dev: Device, count: int):
         else:
             dev.log.info(f"  数量已调到 {n} 次")
     dev.tap(*use_point(dev))
-    if not (dev.exists("dlg_sweep_confirm", 0.82) or _wait_exists(dev, "dlg_sweep_confirm", 3)):
+    confirm_seen = (dev.exists("dlg_sweep_confirm", 0.82)
+                    or _wait_exists(dev, "dlg_sweep_confirm", 3))
+    if not confirm_seen:
         # AP 连一次都不够时会弹「AP回复」购买框 —— 取消，绝不买晶石
         if cancel_ap_refill(dev):
             dev.notify("体力不足，已取消晶石购买（未扣晶石），遗迹任务跳过")
             raise Skipped("体力不足，已取消购买 AP")
         return "fallback"
-    if not dev.tap_img("btn_sweep_ok", timeout=4):
-        return "fallback"
-    if not _wait_exists(dev, "title_gift_relic", 15):
-        shot = dev.dump("ruins_sweep_no_result") if dev.save_on_fail else ""
-        dev.notify("扫荡后没出现结算页，可能体力不足，遗迹任务先跳过"
-                   + (f"（现场：{shot}）" if shot else ""))
-        raise Skipped("扫荡后没出现结算页，可能体力不足")
-    if not dev.tap_img("btn_gift_ok_relic", timeout=5):
-        dev.back()
-    dev.wait_stable(timeout=3)
+    if not dev.tap_img("btn_sweep_ok", timeout=4,
+                       attempt_id=attempt_id, safety="consume", event="ruins_sweep"):
+        # 与主线相同：确认框已经出现，就不能改走挑战或再次使用。
+        dev.count_unknown(name="total")
+        shot = dev.dump("ruins_sweep_confirm_unclicked") if dev.save_on_fail else ""
+        raise NotFound("遗迹扫荡确认框已出现但未能点击确认，结果未知；"
+                       "禁止改走挑战或重复消耗，已停止"
+                       + (f"（现场：{shot}）" if shot else ""))
+    try:
+        state = close_sweep_result(
+            dev, timeout=20, attempt_id=f"{attempt_id}:result",
+            event="ruins_sweep_result_ok", detail_anchor="btn_back_relic")
+    except NotFound:
+        # 确定按钮已发出但结算未确认：不能回退到挑战再点一次，避免重复消耗。
+        dev.count_unknown(name="total")
+        raise
+    if state != "confirmed":
+        dev.count_unknown(name="total")
+        return 0
     return n
 
 
-def challenge_once(dev: Device) -> None:
+def challenge_once(dev: Device, attempt_id: str = "") -> None:
     """扫荡券用不了时走挑战：详情页[挑战] → 编队页[挑战] → 战斗 → 结算 → 领奖。
 
     两级挑战按钮：详情页点一次进编队页，编队页右下角红色[挑战]再点一次才开打。
     AP 不足时游戏会弹「AP回复」购买框 —— 只点取消、绝不买晶石，然后跳过任务。
     """
-    if not dev.tap_img("btn_challenge_relic", timeout=6):
+    if not dev.tap_img("btn_challenge_relic", timeout=6,
+                       attempt_id=f"{attempt_id}:detail" if attempt_id else "",
+                       safety="consume", event="ruins_challenge_detail"):
         raise NotFound("详情页没找到[挑战]")
     # 等「编队页」或「AP 回复购买框」二选一，别白等
     arrived = None
@@ -269,7 +321,9 @@ def challenge_once(dev: Device) -> None:
     if arrived == "team":
         dev.log.info("  编队页，点[挑战]开打")
         time.sleep(0.5)
-        dev.tap_img("btn_battle_start", timeout=5)
+        dev.tap_img("btn_battle_start", timeout=5,
+                    attempt_id=f"{attempt_id}:party" if attempt_id else "",
+                    safety="consume", event="ruins_challenge_party")
         dev.wait_stable(timeout=4)
     else:
         dev.log.warning("  没进编队页（可能体力不足或直接开打）")
@@ -285,9 +339,10 @@ def challenge_once(dev: Device) -> None:
         time.sleep(2)
     if not got:
         shot = dev.dump("ruins_challenge_no_result") if dev.save_on_fail else ""
-        dev.notify("挑战后没看到结算页，可能体力不足，遗迹任务先跳过"
+        dev.count_unknown(name="total")
+        dev.notify("挑战后没看到结算页，结果未确认，停止后续消耗"
                    + (f"（现场：{shot}）" if shot else ""))
-        raise Skipped("挑战后没看到结算页，可能体力不足")
+        raise NotFound("挑战后没看到结算页，结果未知，已停止后续消耗")
     # Win 结算页 →「下一步」→ 战利品页（获得道具）
     if dev.tap_img("btn_next_step", timeout=8):
         dev.wait_stable(timeout=3)
@@ -309,7 +364,7 @@ def challenge_once(dev: Device) -> None:
         dev.back()
 
 
-def run_detail(dev: Device, times: int, counter: dict) -> None:
+def run_detail(dev: Device, times: int, counter: dict, objective: str = "total") -> None:
     """在详情页扫荡最多 times 次：一次把数量调到目标值、确认一次，比分多遍快得多。
     券用不了退回逐次挑战；数量调不上去（体力只够 1 次）按单次扫，扫完收工。
 
@@ -322,21 +377,29 @@ def run_detail(dev: Device, times: int, counter: dict) -> None:
     dev.check_cancel()
     dev.log.info(f"  批量扫荡 {want} 次（一次确认）")
     for attempt in range(2):
-        r = sweep_batch(dev, want)
+        dev.count_attempt(name=objective)
+        r = sweep_batch(dev, want,
+                        attempt_id=dev.attempt_id(f"ruins_sweep:{objective}", attempt))
         if r == "fallback":
             dev.log.info("  扫荡券不可用，改用挑战")
-            for _ in range(want):
+            for i in range(want):
                 if counter["done"] >= counter["limit"]:
                     break
                 dev.check_cancel()
-                challenge_once(dev)
+                dev.count_attempt(name=objective)
+                challenge_once(dev, dev.attempt_id(f"ruins_fight:{objective}", i))
                 counter["done"] += 1
-                dev.log.info(f"  已完成 {counter['done']}/{counter['limit']} 次")
+                dev.count_done(name=objective)
+                dev.count_done(name="total")
+                dev.log.info(f"  已完成 {counter['done']}/{counter['limit']} 次（全局）")
                 if not dev.exists("btn_teams_relic", 0.82):
                     break
             return
         counter["done"] += r
-        dev.log.info(f"  已完成 {counter['done']}/{counter['limit']} 次")
+        dev.count_done(r, objective)
+        dev.count_done(r, "total")
+        dev.count_quantity(r, known=True, name=objective)
+        dev.log.info(f"  已完成 {counter['done']}/{counter['limit']} 次（全局）")
         if r >= want:
             return
         want = min(want - r, counter["limit"] - counter["done"])
@@ -353,11 +416,14 @@ def job_ruins(dev: Device, opts: dict) -> None:
     attrs = _picked(opts, "attrs", ALL_ATTRS)
     abils = _picked(opts, "abils", ALL_ABILS)
     diffs = _picked(opts, "diffs", ALL_DIFFS)
-    limit = _count(opts, "sweeps", 5)
+    spec = CountSpec.from_options(opts, keys=("sweeps",), default=5,
+                                  objective="total", cap=99)
+    limit = spec.target
     counter = {"done": 0, "limit": limit}
+    dev.plan_count(spec, "total")
 
     dev.log.info(f"  遗迹：{'/'.join(RUIN_LABEL[r] for r in ruins)} · "
-                 f"难度：{'/'.join(DIFF_LABEL[d] for d in diffs)} · 最多 {limit} 次")
+                 f"难度：{'/'.join(DIFF_LABEL[d] for d in diffs)} · {spec.describe()}")
 
     if not enter_relic_page(dev):
         raise NotFound("没能进入遗迹选择页")
@@ -409,9 +475,12 @@ def job_ruins(dev: Device, opts: dict) -> None:
                 if not dev.exists("btn_teams_relic", 0.82) and not dev.exists("diff_chu", 0.82):
                     dev.log.warning("  不在难度页了，跳过剩余难度")
                     break
+                objective = f"{RUIN_LABEL[r]}·{sub_label[sub]}·{DIFF_LABEL[d]}"
+                if dev.current_result is not None:
+                    dev.current_result.set_plan(None, objective)
                 dev.log.info(f"    难度：{DIFF_LABEL[d]}")
                 if tap_difficulty(dev, d):
-                    run_detail(dev, limit - counter["done"], counter)
+                    run_detail(dev, limit - counter["done"], counter, objective)
                     # 从详情页退回难度页
                     dev.back()
                     dev.wait_stable(timeout=2.5)
@@ -422,6 +491,10 @@ def job_ruins(dev: Device, opts: dict) -> None:
         dev.back()
         dev.wait_stable(timeout=2.5)
 
+    if counter.get("exhausted"):
+        dev.count_stop("AP/扫荡券不足或数量无法继续增加，提前收工", "total")
+    elif counter["done"] >= limit:
+        dev.count_stop(f"达到计划/安全上限 {limit} 次", "total")
     ensure_home(dev)
     dev.log.info(f"  遗迹任务结束，共执行 {counter['done']} 次")
 

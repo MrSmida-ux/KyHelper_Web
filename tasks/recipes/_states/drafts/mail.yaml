@@ -1,0 +1,229 @@
+# 离线推断草案：只有 draft: true 时工具才会更新。
+# consumable=unknown；needs_sample=true 的事件不得据此获得消耗点击权限。
+schema_version: 1
+generator: tools/learn_events.py
+draft: true
+recipe: tasks/recipes/mail.yaml
+key: mail
+name: 领取信件
+evidence: inferred
+consumable: unknown
+needs_sample: true
+notice: 仅由相邻 YAML 步骤推断；未获得消耗动作授权，采样确认前禁止自动点击。
+events:
+- id: e001
+  evidence: inferred
+  consumable: unknown
+  needs_sample: true
+  sample_reasons:
+  - no_post_click_result_screenshot
+  - transient_steps_between_outcome
+  step: 1
+  step_path: main[1].then[0]
+  branch: main[1].then
+  action: tap_img
+  target: icon_mail
+  at: null
+  click_offset: null
+  region: null
+  optional: false
+  outcome_candidates:
+  - template: btn_mail_claim
+    step: 3
+    step_path: main[1].then[2]
+    op: tap_img
+    relation: next_visual_step_in_same_branch
+    evidence: inferred
+  source:
+    recipe: tasks/recipes/mail.yaml
+    step_path: main[1].then[0]
+  adjacent:
+    previous: null
+    immediately_next:
+      step: 2
+      step_path: main[1].then[1]
+      op: wait_stable
+      targets: &id001 []
+    outcome:
+      step: 3
+      step_path: main[1].then[2]
+      op: tap_img
+      targets: &id003
+      - btn_mail_claim
+    skipped_transient_steps:
+    - 2
+- id: e002
+  evidence: inferred
+  consumable: unknown
+  needs_sample: true
+  sample_reasons:
+  - no_post_click_result_screenshot
+  step: 3
+  step_path: main[1].then[2]
+  branch: main[1].then
+  action: tap_img
+  target: btn_mail_claim
+  at: null
+  click_offset: null
+  region: null
+  optional: false
+  outcome_candidates:
+  - template: btn_mail_confirm
+    step: 4
+    step_path: main[1].then[3]
+    op: tap_img
+    relation: next_visual_step_in_same_branch
+    evidence: inferred
+  source:
+    recipe: tasks/recipes/mail.yaml
+    step_path: main[1].then[2]
+  adjacent:
+    previous:
+      step: 2
+      step_path: main[1].then[1]
+      op: wait_stable
+      targets: *id001
+    immediately_next:
+      step: 4
+      step_path: main[1].then[3]
+      op: tap_img
+      targets: &id002
+      - btn_mail_confirm
+    outcome:
+      step: 4
+      step_path: main[1].then[3]
+      op: tap_img
+      targets: *id002
+    skipped_transient_steps: []
+  timeout: 8
+- id: e003
+  evidence: inferred
+  consumable: unknown
+  needs_sample: true
+  sample_reasons:
+  - no_post_click_result_screenshot
+  step: 4
+  step_path: main[1].then[3]
+  branch: main[1].then
+  action: tap_img
+  target: btn_mail_confirm
+  at: null
+  click_offset: null
+  region:
+  - 1270
+  - 1050
+  - 1710
+  - 1210
+  optional: false
+  outcome_candidates:
+  - template: btn_mail_reward_ok
+    step: 5
+    step_path: main[1].then[4]
+    op: tap_img
+    relation: next_visual_step_in_same_branch
+    evidence: inferred
+  source:
+    recipe: tasks/recipes/mail.yaml
+    step_path: main[1].then[3]
+  adjacent:
+    previous:
+      step: 3
+      step_path: main[1].then[2]
+      op: tap_img
+      targets: *id003
+    immediately_next:
+      step: 5
+      step_path: main[1].then[4]
+      op: tap_img
+      targets: &id004
+      - btn_mail_reward_ok
+    outcome:
+      step: 5
+      step_path: main[1].then[4]
+      op: tap_img
+      targets: *id004
+    skipped_transient_steps: []
+  timeout: 10
+  threshold: 0.95
+- id: e004
+  evidence: inferred
+  consumable: unknown
+  needs_sample: true
+  sample_reasons:
+  - no_post_click_result_screenshot
+  - transient_steps_between_outcome
+  step: 5
+  step_path: main[1].then[4]
+  branch: main[1].then
+  action: tap_img
+  target: btn_mail_reward_ok
+  at: null
+  click_offset: null
+  region: null
+  optional: false
+  outcome_candidates:
+  - template: btn_mail_close
+    step: 7
+    step_path: main[1].then[6]
+    op: tap_img
+    relation: next_visual_step_in_same_branch
+    evidence: inferred
+  source:
+    recipe: tasks/recipes/mail.yaml
+    step_path: main[1].then[4]
+  adjacent:
+    previous:
+      step: 4
+      step_path: main[1].then[3]
+      op: tap_img
+      targets: *id002
+    immediately_next:
+      step: 6
+      step_path: main[1].then[5]
+      op: wait_stable
+      targets: &id005 []
+    outcome:
+      step: 7
+      step_path: main[1].then[6]
+      op: tap_img
+      targets:
+      - btn_mail_close
+    skipped_transient_steps:
+    - 6
+  timeout: 10
+  threshold: 0.92
+- id: e005
+  evidence: inferred
+  consumable: unknown
+  needs_sample: true
+  sample_reasons:
+  - no_post_click_result_screenshot
+  - no_adjacent_outcome_template
+  - transient_steps_between_outcome
+  step: 7
+  step_path: main[1].then[6]
+  branch: main[1].then
+  action: tap_img
+  target: btn_mail_close
+  at: null
+  click_offset: null
+  region: null
+  optional: true
+  outcome_candidates: []
+  source:
+    recipe: tasks/recipes/mail.yaml
+    step_path: main[1].then[6]
+  adjacent:
+    previous:
+      step: 6
+      step_path: main[1].then[5]
+      op: wait_stable
+      targets: *id005
+    immediately_next:
+      step: 8
+      step_path: main[1].then[7]
+      op: wait_stable
+      targets: []
+    outcome: null
+    skipped_transient_steps:
+    - 8

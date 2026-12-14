@@ -18,8 +18,8 @@ from .dispatch import DISPATCH_NEEDS, job_dispatch
 from .market import MARKET_NEEDS, job_market_free
 from .paladin import NEEDS as PALADIN_NEEDS, job_paladin_gift
 from .rescue import (
-    AID_NEEDS, DIFF_OPTION, ELEMENT_OPTION, ROUND_OPTION, START_NEEDS,
-    TIMES_OPTION, job_rescue_aid, job_rescue_start,
+    AID_NEEDS, DIFF_OPTION, ELEMENT_OPTION, JOIN_TIMEOUT_OPTION, ROUND_OPTION,
+    REFRESH_WAIT_OPTION, START_NEEDS, TIMES_OPTION, job_rescue_aid, job_rescue_start,
 )
 from .ruins import (
     ABIL_OPTION, ATTR_OPTION, DIFF_OPTION as RUINS_DIFF_OPTION,
@@ -37,7 +37,7 @@ from .labyrinth import (
 )
 from .summon import NEEDS as SUMMON_NEEDS, job_free_summon
 from .task_reward import NEEDS as TASK_REWARD_NEEDS, job_task_reward
-from .yicezhan import NEEDS as YICE_NEEDS, job_yice
+from .yicezhan import COUNT_OPTION as YICE_COUNT_OPTION, NEEDS as YICE_NEEDS, job_yice
 
 # 主页锚点：特典按钮只在主页出现，用来判断"我现在是不是在主页"
 # 别用底部导航栏当锚点 —— 底部导航在特典页/记录页也都存在，判不出来
@@ -60,6 +60,32 @@ class Job:
     enabled: bool = True
     # 执行前要让用户勾的东西（属性、难度之类）。空表 = 没得选，直接跑。
     options: list[dict] = field(default_factory=list)
+
+    def __post_init__(self) -> None:
+        # 只有显式声明 count_mode 的数值项才是“任务次数”。像迷宫重刷上限
+        # 虽然也是 number，但不是挑战次数，不能追加最大/最少模式。
+        extra: list[dict] = []
+        for opt in self.options:
+            if opt.get("type") != "number" or not opt.get("count_mode"):
+                continue
+            key = f"{opt['key']}_mode"
+            if any(o.get("key") == key for o in self.options):
+                continue
+            extra.append({
+                "key": key,
+                "label": "次数方式",
+                "single": True,
+                "default": [str(opt.get("default_mode") or "fixed")],
+                "show_when": opt.get("show_when"),
+                "hint": "指定=尝试 N 次；最大=持续到目标/资源耗尽，数值是安全上限；"
+                        "最少=先完成 N 次，达到后允许安全收尾。不会自动购买体力或次数。",
+                "choices": [
+                    {"v": "fixed", "label": "指定"},
+                    {"v": "max", "label": "最大可用"},
+                    {"v": "min", "label": "最少"},
+                ],
+            })
+        self.options = [*self.options, *extra]
 
     @property
     def deletable(self) -> bool:
@@ -106,6 +132,9 @@ def job_stamina(dev: Device) -> None:
     if not enter_tokuten(dev):
         raise NotFound("主页没找到 [特典] 按钮")
 
+    if dev.current_result is not None:
+        # 没有回复弹窗时无法区分“今天已领”和“提示未出现”，不设 0/1 欠额。
+        dev.current_result.set_plan(None, "stamina")
     dev.log.info("  打开 AP 领取")
     if not dev.tap_img("card_ap_claim", timeout=8):
         raise NotFound("特典页没找到 [AP 领取] 卡片")
@@ -117,15 +146,26 @@ def job_stamina(dev: Device) -> None:
         ensure_home(dev)
         return
 
-    dev.tap_img("btn_claim_all", timeout=4, threshold=0.82)
+    dev.count_attempt(name="stamina")
+    dev.tap_img("btn_claim_all", timeout=4, threshold=0.82,
+                attempt_id=dev.attempt_id("stamina_claim", "once"),
+                safety="consume", event="stamina_claim_all")
 
-    # 领到了会弹「AP回复 / 已回复AP」；都领过则什么都不弹
+    # 领到了会弹「AP回复 / 已回复AP」；都领过则什么都不弹。
+    # 没看到提示不能直接断言“已领取”，只记录为未出现回复弹窗，最终由
+    # 领取页关闭和按钮状态辅助判断。
+    recovered = False
     try:
         dev.wait("dlg_ap_recovered", timeout=5)
         dev.log.info("  ✓ AP 回复成功")
-        dev.tap_img("btn_ap_confirm", timeout=4)
+        dev.tap_img("btn_ap_confirm", timeout=4,
+                    attempt_id=dev.attempt_id("stamina_result_ok", "once"),
+                    safety="consume", event="stamina_recovered_ok")
+        dev.count_done(name="stamina")
     except NotFound:
-        dev.log.info("  今日已领取（没有出现回复提示）")
+        dev.count_stop("未出现 AP 回复提示（可能已领取，需以游戏内 AP 到账为准）",
+                       "stamina")
+        dev.log.info("  没有出现回复提示，按可能已领取处理，不重复点击")
 
     # 关掉弹窗，最多试 4 轮：先点「关闭」，点不到就按返回
     for _ in range(4):
@@ -139,6 +179,10 @@ def job_stamina(dev: Device) -> None:
         dev.log.info("  已返回主页")
     else:
         dev.log.warning("  没能确认回到主页")
+        if not recovered:
+            raise NotFound("AP 领取后未能确认返回主页")
+    if not recovered:
+        raise Skipped("没有出现 AP 回复提示：未到领取时间或今天已领取，未重复点击")
 
 
 # ---------------------------------------------------------------- 任务表
@@ -190,7 +234,8 @@ JOBS: list[Job] = [
         job_rescue_aid,
         needs=AID_NEEDS,
         desc="参加别人的救援战：清单里挑一场，默认队伍打完领奖；可设次数连打",
-        options=[ELEMENT_OPTION, DIFF_OPTION, TIMES_OPTION],
+        options=[ELEMENT_OPTION, DIFF_OPTION, TIMES_OPTION,
+                 REFRESH_WAIT_OPTION, JOIN_TIMEOUT_OPTION],
     ),
     Job(
         "rescue_start",
@@ -239,7 +284,8 @@ JOBS: list[Job] = [
         "异策战",
         job_yice,
         needs=YICE_NEEDS,
-        desc="冒险 → 期间限定 → 异策战，带感叹号的 BOSS 全部打完（第一场真打，之后 SKIP），回主页",
+        options=[YICE_COUNT_OPTION],
+        desc="冒险 → 期间限定 → 异策战，默认清空带感叹号的 BOSS（第一场真打，之后 SKIP），回主页",
     ),
     Job(
         "任务奖励领取",
@@ -259,75 +305,127 @@ def run_jobs(
     on_job: Callable[[int, int, Job], None] | None = None,
     on_result: Callable[[Job, str, str], None] | None = None,
     opts_map: dict[str, dict] | None = None,
+    on_summary: Callable[[object], None] | None = None,
 ) -> tuple[int, int]:
-    """按顺序执行。单个任务失败不中断整体 —— 日常脚本最怕一个卡住全崩。
+    """按顺序执行，并记录每个任务的次数、部分完成与未知动作。
 
-    on_result 拿到的是状态字符串：ok / fail / skip。
-    skip 表示「没活儿可干」（清单刷不出战、BOSS 已被讨伐），不算失败。
-
-    但**连续**失败要收手：游戏卡在加载动画/弹窗里时，每个任务都会在
-    「回不到主页」这一步撞死，一个接一个报错，既没用又刷屏。
+    on_result 状态：ok / partial / fail / skip / unknown。
+    partial 和 skip 都不计入连续失败；unknown 按需要人工介入的失败处理。
+    返回值仍保持旧接口 ``(ok, fail)``，其中 ok 包含 partial，fail 包含 unknown。
     """
+    from core.counts import RunSummary, TaskResult
+
     ok = fail = 0
     streak = 0
     opts_map = opts_map or {}
-    for i, job in enumerate(jobs, 1):
-        dev.check_cancel()
-        dev.log.info(f"[{i}/{len(jobs)}] {job.name}")
-        # 每个任务开始前先清一次广告弹窗（AP/BP不足的促销窗会盖住所有按钮）
-        dismiss_ads(dev)
-        if on_job:
-            on_job(i, len(jobs), job)
-        try:
-            if job.has_options:
-                job.fn(dev, opts_map.get(job.key) or {})
-            else:
-                job.fn(dev)
-            ok += 1
-            streak = 0
-            dev.log.info("  完成")
-            if on_result:
-                on_result(job, "ok", "")
-        except Cancelled:
-            dev.log.warning("  已停止")
-            raise
-        except Skipped as e:
-            # 没活儿不等于出错：救援清单刷不出战、BOSS 已被讨伐都走这里
-            streak = 0
-            dev.log.info(f"  跳过：{e}")
-            if on_result:
-                on_result(job, "skip", str(e) or "跳过")
-            try:
-                ensure_home(dev)
-            except Cancelled:
-                raise
-            except Exception:
-                pass
-        except NotFound as e:
-            fail += 1
-            streak += 1
-            dev.log.warning(f"  失败：{e}")
-            if on_result:
-                on_result(job, "fail", str(e))
-            try:
-                ensure_home(dev)
-            except Cancelled:
-                raise
-            except Exception:
-                pass
-        except Exception as e:
-            fail += 1
-            streak += 1
-            dev.log.error(f"  异常：{type(e).__name__}: {e}")
-            if on_result:
-                on_result(job, "fail", f"{type(e).__name__}: {e}")
+    summary = RunSummary()
+    dev.run_summary = summary
 
-        if streak >= CONSECUTIVE_FAIL_LIMIT:
-            msg = f"连续 {streak} 个任务失败，游戏可能卡住了（加载动画/弹窗）"
-            dev.log.error(f"  {msg}，后面的任务先不跑")
-            dev.notify(f"{msg}，已停下，麻烦看一眼游戏画面")
+    def emit_summary() -> None:
+        dev.last_run_summary = summary
+        try:
+            dev.log.info(summary.text())
+        except Exception:
+            pass
+        if on_summary:
+            on_summary(summary)
+
+    try:
+        for i, job in enumerate(jobs, 1):
+            dev.check_cancel()
+            dev.log.info(f"[{i}/{len(jobs)}] {job.name}")
+            dismiss_ads(dev)
+            if on_job:
+                on_job(i, len(jobs), job)
+            result = TaskResult(job_key=job.key, job_name=job.name)
+            dev.begin_job_result(result)
+            summary.add(result)
+            state, msg = "ok", ""
+            try:
+                if job.has_options:
+                    job.fn(dev, opts_map.get(job.key) or {})
+                else:
+                    job.fn(dev)
+                state = result.finalize("ok")
+                if state == "partial":
+                    msg = result.count_text()
+                    dev.log.warning(f"  部分完成：{msg}")
+                elif state == "unknown":
+                    msg = result.count_text()
+                    dev.log.warning(f"  结果未知：{msg}")
+                else:
+                    dev.log.info("  完成")
+            except Cancelled:
+                result.finalize("skip", "用户停止")
+                raise
+            except Skipped as e:
+                msg = str(e) or "跳过"
+                state = result.finalize("skip", msg)
+                if state == "partial":
+                    msg = result.count_text() + f"；{e}"
+                    dev.log.warning(f"  部分完成：{msg}")
+                else:
+                    dev.log.info(f"  跳过：{e}")
+                try:
+                    ensure_home(dev)
+                except Cancelled:
+                    raise
+                except Exception:
+                    pass
+            except NotFound as e:
+                msg = str(e)
+                state = result.finalize("fail", msg)
+                if state == "partial":
+                    msg = result.count_text() + f"；{e}"
+                    dev.log.warning(f"  部分完成：{msg}")
+                else:
+                    dev.log.warning(f"  失败：{e}")
+                try:
+                    ensure_home(dev)
+                except Cancelled:
+                    raise
+                except Exception:
+                    pass
+            except Exception as e:
+                msg = f"{type(e).__name__}: {e}"
+                state = result.finalize("fail", msg)
+                if state == "partial":
+                    dev.log.warning(f"  部分完成：{result.count_text()}；{e}")
+                else:
+                    dev.log.error(f"  异常：{type(e).__name__}: {e}")
+
+            if state in ("unknown", "fail"):
+                # 已发出的消耗动作结果不明，不能当成普通跳过继续冲下一个任务。
+                fail += 1
+                streak += 1
+            elif state in ("ok", "partial", "skip"):
+                ok += 1 if state in ("ok", "partial") else 0
+                streak = 0
+
+            if result.count_text() and state not in ("fail",):
+                dev.log.info(f"  统计：{result.count_text()}")
             if on_result:
-                for rest in jobs[i:]:
-                    on_result(rest, "skip", "未执行：前面连续失败已中止")
-            break
+                on_result(job, state, msg)
+
+            if streak >= CONSECUTIVE_FAIL_LIMIT:
+                msg = f"连续 {streak} 个任务失败，游戏可能卡住了（加载动画/弹窗）"
+                dev.log.error(f"  {msg}，后面的任务先不跑")
+                dev.notify(f"{msg}，已停下，麻烦看一眼游戏画面")
+                summary.aborted_reason = msg
+                if on_result:
+                    for rest in jobs[i:]:
+                        pending = TaskResult(job_key=rest.key, job_name=rest.name,
+                                             status="skip", message="未执行：前面连续失败已中止")
+                        summary.add(pending)
+                        on_result(rest, "skip", pending.message)
+                break
+    except Cancelled:
+        summary.stopped = True
+        for rest in jobs[len(summary.results):]:
+            pending = TaskResult(job_key=rest.key, job_name=rest.name,
+                                 status="skip", message="未执行：用户停止")
+            summary.add(pending)
+        raise
+    finally:
+        emit_summary()
     return ok, fail

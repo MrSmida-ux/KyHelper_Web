@@ -1,0 +1,484 @@
+# 离线推断草案：只有 draft: true 时工具才会更新。
+# consumable=unknown；needs_sample=true 的事件不得据此获得消耗点击权限。
+schema_version: 1
+generator: tools/learn_events.py
+draft: true
+recipe: tasks/recipes/raid战.yaml
+key: raid战
+name: RAID战扫荡(先手打通关
+evidence: inferred
+consumable: unknown
+needs_sample: true
+notice: 仅由相邻 YAML 步骤推断；未获得消耗动作授权，采样确认前禁止自动点击。
+events:
+- id: e001
+  evidence: inferred
+  consumable: unknown
+  needs_sample: true
+  sample_reasons:
+  - no_post_click_result_screenshot
+  step: 2
+  step_path: main[1]
+  branch: main
+  action: tap_img
+  target: rec_raid战_01
+  at:
+  - 1278
+  - 1411
+  click_offset:
+  - 0
+  - 46
+  region: null
+  optional: false
+  outcome_candidates:
+  - template: rec_raid战_02
+    step: 3
+    step_path: main[2]
+    op: tap_img
+    relation: next_visual_step_in_same_branch
+    evidence: inferred
+  source:
+    recipe: tasks/recipes/raid战.yaml
+    step_path: main[1]
+  adjacent:
+    previous:
+      step: 1
+      step_path: main[0]
+      op: home
+      targets: []
+    immediately_next:
+      step: 3
+      step_path: main[2]
+      op: tap_img
+      targets: &id001
+      - rec_raid战_02
+    outcome:
+      step: 3
+      step_path: main[2]
+      op: tap_img
+      targets: *id001
+    skipped_transient_steps: []
+  timeout: 6
+- id: e002
+  evidence: inferred
+  consumable: unknown
+  needs_sample: true
+  sample_reasons:
+  - no_post_click_result_screenshot
+  step: 3
+  step_path: main[2]
+  branch: main
+  action: tap_img
+  target: rec_raid战_02
+  at:
+  - 2174
+  - 869
+  click_offset:
+  - 0
+  - 0
+  region: null
+  optional: false
+  outcome_candidates:
+  - template: rec_raid战_03
+    step: 4
+    step_path: main[3]
+    op: tap_img
+    relation: next_visual_step_in_same_branch
+    evidence: inferred
+  source:
+    recipe: tasks/recipes/raid战.yaml
+    step_path: main[2]
+  adjacent:
+    previous:
+      step: 2
+      step_path: main[1]
+      op: tap_img
+      targets:
+      - rec_raid战_01
+    immediately_next:
+      step: 4
+      step_path: main[3]
+      op: tap_img
+      targets: &id002
+      - rec_raid战_03
+    outcome:
+      step: 4
+      step_path: main[3]
+      op: tap_img
+      targets: *id002
+    skipped_transient_steps: []
+  timeout: 6
+- id: e003
+  evidence: inferred
+  consumable: unknown
+  needs_sample: true
+  sample_reasons:
+  - no_post_click_result_screenshot
+  step: 4
+  step_path: main[3]
+  branch: main
+  action: tap_img
+  target: rec_raid战_03
+  at:
+  - 1430
+  - 462
+  click_offset:
+  - 0
+  - 0
+  region: null
+  optional: false
+  outcome_candidates:
+  - template: rec_raid战_04
+    step: 5
+    step_path: main[4]
+    op: tap_img
+    relation: next_visual_step_in_same_branch
+    evidence: inferred
+  source:
+    recipe: tasks/recipes/raid战.yaml
+    step_path: main[3]
+  adjacent:
+    previous:
+      step: 3
+      step_path: main[2]
+      op: tap_img
+      targets: *id001
+    immediately_next:
+      step: 5
+      step_path: main[4]
+      op: tap_img
+      targets: &id003
+      - rec_raid战_04
+    outcome:
+      step: 5
+      step_path: main[4]
+      op: tap_img
+      targets: *id003
+    skipped_transient_steps: []
+  timeout: 6
+- id: e004
+  evidence: inferred
+  consumable: unknown
+  needs_sample: true
+  sample_reasons:
+  - no_post_click_result_screenshot
+  step: 5
+  step_path: main[4]
+  branch: main
+  action: tap_img
+  target: rec_raid战_04
+  at:
+  - 2030
+  - 907
+  click_offset:
+  - 0
+  - 0
+  region: null
+  optional: false
+  outcome_candidates:
+  - template: rec_raid战_05
+    step: 6
+    step_path: main[5]
+    op: tap_img
+    relation: next_visual_step_in_same_branch
+    evidence: inferred
+  source:
+    recipe: tasks/recipes/raid战.yaml
+    step_path: main[4]
+  adjacent:
+    previous:
+      step: 4
+      step_path: main[3]
+      op: tap_img
+      targets: *id002
+    immediately_next:
+      step: 6
+      step_path: main[5]
+      op: tap_img
+      targets: &id004
+      - rec_raid战_05
+    outcome:
+      step: 6
+      step_path: main[5]
+      op: tap_img
+      targets: *id004
+    skipped_transient_steps: []
+  timeout: 6
+- id: e005
+  evidence: inferred
+  consumable: unknown
+  needs_sample: true
+  sample_reasons:
+  - no_post_click_result_screenshot
+  step: 6
+  step_path: main[5]
+  branch: main
+  action: tap_img
+  target: rec_raid战_05
+  at:
+  - 2065
+  - 985
+  click_offset:
+  - 0
+  - 0
+  region: null
+  optional: false
+  outcome_candidates:
+  - template: rec_raid战_06
+    step: 7
+    step_path: main[6]
+    op: tap_img
+    relation: next_visual_step_in_same_branch
+    evidence: inferred
+  source:
+    recipe: tasks/recipes/raid战.yaml
+    step_path: main[5]
+  adjacent:
+    previous:
+      step: 5
+      step_path: main[4]
+      op: tap_img
+      targets: *id003
+    immediately_next:
+      step: 7
+      step_path: main[6]
+      op: tap_img
+      targets: &id005
+      - rec_raid战_06
+    outcome:
+      step: 7
+      step_path: main[6]
+      op: tap_img
+      targets: *id005
+    skipped_transient_steps: []
+  timeout: 6
+- id: e006
+  evidence: inferred
+  consumable: unknown
+  needs_sample: true
+  sample_reasons:
+  - no_post_click_result_screenshot
+  step: 7
+  step_path: main[6]
+  branch: main
+  action: tap_img
+  target: rec_raid战_06
+  at:
+  - 2089
+  - 985
+  click_offset:
+  - 0
+  - 0
+  region: null
+  optional: false
+  outcome_candidates:
+  - template: rec_raid战_07
+    step: 8
+    step_path: main[7]
+    op: tap_img
+    relation: next_visual_step_in_same_branch
+    evidence: inferred
+  source:
+    recipe: tasks/recipes/raid战.yaml
+    step_path: main[6]
+  adjacent:
+    previous:
+      step: 6
+      step_path: main[5]
+      op: tap_img
+      targets: *id004
+    immediately_next:
+      step: 8
+      step_path: main[7]
+      op: tap_img
+      targets: &id006
+      - rec_raid战_07
+    outcome:
+      step: 8
+      step_path: main[7]
+      op: tap_img
+      targets: *id006
+    skipped_transient_steps: []
+  timeout: 6
+- id: e007
+  evidence: inferred
+  consumable: unknown
+  needs_sample: true
+  sample_reasons:
+  - no_post_click_result_screenshot
+  step: 8
+  step_path: main[7]
+  branch: main
+  action: tap_img
+  target: rec_raid战_07
+  at:
+  - 1641
+  - 603
+  click_offset:
+  - 0
+  - 0
+  region: null
+  optional: false
+  outcome_candidates:
+  - template: rec_raid战_08
+    step: 9
+    step_path: main[8]
+    op: tap_img
+    relation: next_visual_step_in_same_branch
+    evidence: inferred
+  source:
+    recipe: tasks/recipes/raid战.yaml
+    step_path: main[7]
+  adjacent:
+    previous:
+      step: 7
+      step_path: main[6]
+      op: tap_img
+      targets: *id005
+    immediately_next:
+      step: 9
+      step_path: main[8]
+      op: tap_img
+      targets: &id007
+      - rec_raid战_08
+    outcome:
+      step: 9
+      step_path: main[8]
+      op: tap_img
+      targets: *id007
+    skipped_transient_steps: []
+  timeout: 6
+- id: e008
+  evidence: inferred
+  consumable: unknown
+  needs_sample: true
+  sample_reasons:
+  - no_post_click_result_screenshot
+  step: 9
+  step_path: main[8]
+  branch: main
+  action: tap_img
+  target: rec_raid战_08
+  at:
+  - 1462
+  - 1101
+  click_offset:
+  - 0
+  - 0
+  region: null
+  optional: false
+  outcome_candidates:
+  - template: rec_raid战_09
+    step: 10
+    step_path: main[9]
+    op: tap_img
+    relation: next_visual_step_in_same_branch
+    evidence: inferred
+  source:
+    recipe: tasks/recipes/raid战.yaml
+    step_path: main[8]
+  adjacent:
+    previous:
+      step: 8
+      step_path: main[7]
+      op: tap_img
+      targets: *id006
+    immediately_next:
+      step: 10
+      step_path: main[9]
+      op: tap_img
+      targets: &id008
+      - rec_raid战_09
+    outcome:
+      step: 10
+      step_path: main[9]
+      op: tap_img
+      targets: *id008
+    skipped_transient_steps: []
+  timeout: 6
+- id: e009
+  evidence: inferred
+  consumable: unknown
+  needs_sample: true
+  sample_reasons:
+  - no_post_click_result_screenshot
+  step: 10
+  step_path: main[9]
+  branch: main
+  action: tap_img
+  target: rec_raid战_09
+  at:
+  - 2074
+  - 1248
+  click_offset:
+  - 0
+  - 0
+  region: null
+  optional: false
+  outcome_candidates:
+  - template: rec_raid战_10
+    step: 11
+    step_path: main[10]
+    op: tap_img
+    relation: next_visual_step_in_same_branch
+    evidence: inferred
+  source:
+    recipe: tasks/recipes/raid战.yaml
+    step_path: main[9]
+  adjacent:
+    previous:
+      step: 9
+      step_path: main[8]
+      op: tap_img
+      targets: *id007
+    immediately_next:
+      step: 11
+      step_path: main[10]
+      op: tap_img
+      targets: &id009
+      - rec_raid战_10
+    outcome:
+      step: 11
+      step_path: main[10]
+      op: tap_img
+      targets: *id009
+    skipped_transient_steps: []
+  timeout: 6
+- id: e010
+  evidence: inferred
+  consumable: unknown
+  needs_sample: true
+  sample_reasons:
+  - no_post_click_result_screenshot
+  - no_adjacent_outcome_template
+  step: 11
+  step_path: main[10]
+  branch: main
+  action: tap_img
+  target: rec_raid战_10
+  at:
+  - 2142
+  - 1076
+  click_offset:
+  - 0
+  - 0
+  region: null
+  optional: false
+  outcome_candidates: []
+  source:
+    recipe: tasks/recipes/raid战.yaml
+    step_path: main[10]
+  adjacent:
+    previous:
+      step: 10
+      step_path: main[9]
+      op: tap_img
+      targets: *id008
+    immediately_next:
+      step: 12
+      step_path: main[11]
+      op: home
+      targets: []
+    outcome: null
+    skipped_transient_steps: []
+  timeout: 6

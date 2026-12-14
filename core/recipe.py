@@ -73,7 +73,8 @@ from typing import Any
 import yaml
 
 from . import flows
-from .device import Device, NotFound
+from .actions import can_retap, classify
+from .device import Device, NotFound, Skipped
 
 
 @dataclass
@@ -131,6 +132,10 @@ def collect_needs(steps: list[Step]) -> list[str]:
             name = _v(st.args, "target")
             if isinstance(name, str) and name and name not in needs:
                 needs.append(name)
+        elif st.op == "skip_if_absent":
+            for name in (_v(st.args, "target"), st.args.get("page")):
+                if isinstance(name, str) and name and name not in needs:
+                    needs.append(name)
         elif st.op == "wait_any":
             for n in _v(st.args, "target") or []:
                 if n not in needs:
@@ -156,7 +161,8 @@ def collect_needs(steps: list[Step]) -> list[str]:
 
 
 # ---------------------------------------------------------------- 执行
-def exec_steps(dev: Device, steps: list[Step], log, depth: int = 0) -> None:
+def exec_steps(dev: Device, steps: list[Step], log, depth: int = 0,
+               scope: str = "") -> None:
     """按顺序执行一组步骤。
 
     某一步「等不到东西」时，先看一眼**上一步点的那个按钮还在不在**：
@@ -173,12 +179,26 @@ def exec_steps(dev: Device, steps: list[Step], log, depth: int = 0) -> None:
         st = steps[i]
         head = f"{pad}{i + 1:02d}."
         try:
-            _exec_one(dev, st, log, head, depth)
+            _exec_one(dev, st, log, head, depth, scope)
         except NotFound as e:
             if st.args.get("optional"):
                 log.warning(f"{head} {st} 跳过 —— {e}")
                 i += 1
                 continue
+            # 网络请求/渲染未完成时，找不到目标不等于上一步点击被吞，更不能
+            # 据此重点消耗按钮。CONNECTING 消失后重试同一步，不消耗 retap 额度。
+            try:
+                if flows.is_connecting(dev):
+                    if not flows.wait_connecting(dev, timeout=90):
+                        dev.count_unknown()
+                        dev.count_stop(f"等待 {st} 时 CONNECTING 超时")
+                        raise NotFound(f"{st} 等待期间 CONNECTING 超时，结果未知") from e
+                    log.warning(f"{head} CONNECTING 已结束，重试当前步骤")
+                    continue
+            except NotFound:
+                raise
+            except Exception:
+                pass
             # 上一步点了「出击」进战斗、战斗还没打完 → 等它打完再重试本步。
             # 必须先于「重点上一步」：战斗中如果去重点上一步的出击按钮，
             # 有可能重复消费次数/体力。只在确实看到 battle_hud 时才等。
@@ -187,10 +207,32 @@ def exec_steps(dev: Device, steps: list[Step], log, depth: int = 0) -> None:
                 if _wait_recorded_battle(dev, log):
                     log.warning(f"{head} 上一步进了战斗，已等它打完 → 重试本步")
                     continue
-            if i > 0 and retries.get(i, 0) < 2 and _retap_prev(dev, steps[i - 1], log, pad):
+            # 先处理挡住目标页的已知模态框。只处理一次，避免和后续安全重试
+            # 形成无限循环；无法识别的页面仍走失败现场，不盲目返回/点击。
+            if retries.get(f"overlay{i}", 0) < 1:
+                try:
+                    from .ui_state import handle_global_overlay
+                    action = handle_global_overlay(dev, wait=0.0)
+                except Exception:
+                    action = None
+                if action and action != "battle":
+                    retries[f"overlay{i}"] = 1
+                    log.warning(f"{head} 等待时发现遮挡 [{action}]，已优先处理 → 重试本步")
+                    continue
+            prev = steps[i - 1] if i > 0 else None
+            if (i > 0 and retries.get(i, 0) < 1 and prev is not None
+                    and _retap_prev(dev, prev, log, pad)):
                 retries[i] = retries.get(i, 0) + 1
-                log.warning(f"{head} {st} 没等到，重点上一步后再试（第 {retries[i]} 次）")
+                log.warning(f"{head} {st} 没等到，安全重试上一步后再试（第 {retries[i]} 次）")
                 continue
+            if prev is not None and prev.op == "tap_img":
+                prev_name = _v(prev.args)
+                if not can_retap(prev_name, prev.args.get("safety"),
+                                str(prev.args.get("event", ""))):
+                    dev.count_unknown()
+                    dev.count_stop(f"上一消耗/未知动作 [{prev_name}] 后等待 {st} 超时")
+                    log.warning(f"{head} 不再重点上一步 [{prev_name}]：消耗/未知动作"
+                                "结果未确认，避免重复消费；请检查当前页面")
             raise
         i += 1
 
@@ -267,6 +309,10 @@ def _retap_prev(dev: Device, prev: Step, log, pad: str) -> bool:
     name = _v(prev.args)
     if not isinstance(name, str) or not name or not dev.matcher.has(name):
         return False
+    # 消耗/领取/捐赠确认即使按钮还在，也不能由录制引擎自动重点。
+    # 按钮仍在可能意味着第一次点击已受理但结果弹窗晚到，重复点击会二次消费。
+    if not can_retap(name, prev.args.get("safety"), str(prev.args.get("event", ""))):
+        return False
     th = prev.args.get("threshold")
     region = prev.args.get("region")
     box = None
@@ -308,7 +354,8 @@ def _find_in_region(dev: Device, name: str, region, timeout: float,
         time.sleep(0.25)
 
 
-def _exec_one(dev: Device, st: Step, log, head: str, depth: int) -> None:
+def _exec_one(dev: Device, st: Step, log, head: str, depth: int,
+              scope: str = "") -> None:
     op, a = st.op, st.args
 
     if op == "note":
@@ -320,6 +367,56 @@ def _exec_one(dev: Device, st: Step, log, head: str, depth: int) -> None:
             raise NotFound("回不到主页，可能卡在弹窗里")
         log.info(f"{head} 已回到主页")
         return
+
+    if op == "skip":
+        # 与内置任务的 Skipped 相同：明确“今天没活/已完成”，不计为失败。
+        # 只应由前置页面/事件条件进入，不能把等待超时一概当成跳过。
+        raise Skipped(str(_v(a, "value", "") or "按页面条件跳过"))
+
+    if op == "skip_if_absent":
+        # “入口/每日按钮消失”必须同时满足：所属页面锚点仍在、没有 CONNECTING、
+        # 目标连续缺失达到 hold。等待期间目标重新出现则返回，继续后面的点击；
+        # 页面丢失或到超时仍无法确认则 NotFound，绝不等价于 else=已完成。
+        name = _v(a, "target")
+        page = a.get("page")
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"skip_if_absent 缺少 target：{a}")
+        if not isinstance(page, str) or not page:
+            raise ValueError(f"skip_if_absent 缺少 page：{a}")
+        timeout = float(a.get("timeout", 8) or 8)
+        hold = float(a.get("hold", 2.0) or 0)
+        threshold = a.get("threshold")
+        page_threshold = a.get("page_threshold", 0.88)
+        deadline = time.time() + max(0.1, timeout)
+        absent_since = None
+        while True:
+            dev.check_cancel()
+            dev.screen(True)
+            if flows.is_connecting(dev):
+                if not flows.wait_connecting(dev, timeout=90):
+                    raise NotFound(f"等待 [{name}] 时 CONNECTING 超时，状态未知")
+                absent_since = None
+                # CONNECTING 的时间不计入“按钮消失”的确认窗口。
+                deadline = max(deadline, time.time() + timeout)
+                continue
+            if dev.find(name, threshold) is not None:
+                log.info(f"{head} 目标 [{name}] 已出现，继续执行")
+                return
+            if dev.find(page, page_threshold) is None:
+                # 标题暂时消失可能是转场；这段时间不能计入“按钮已完成消失”。
+                absent_since = None
+            else:
+                now = time.time()
+                if absent_since is None:
+                    absent_since = now
+                elif now - absent_since >= hold:
+                    raise Skipped(str(a.get("message")
+                                      or f"[{name}] 已消失且页面状态确认，跳过"))
+            if time.time() >= deadline:
+                raise NotFound(
+                    f"无法确认 [{name}] 消失：页面 [{page}] 不稳定或等待超时，"
+                    "不按已完成处理")
+            time.sleep(0.35)
 
     if op == "back":
         dev.back()
@@ -334,18 +431,39 @@ def _exec_one(dev: Device, st: Step, log, head: str, depth: int) -> None:
         if not dev.matcher.has(name):
             raise NotFound(f"模板 [{name}] 不存在")
         to = float(a.get("timeout", 6))
+        if st.args.get("optional"):
+            # optional 表示“今天可能没有这个事件”，不值得为同一帧等满 6~10 秒。
+            # 点击后的奖励弹窗仍有 settle/专门流程负责，这里只缩短探测窗口。
+            to = min(to, 2.5)
         th = a.get("threshold")
         off = a.get("offset") or (0, 0)
         region = a.get("region")
-        if region:
-            cx, cy, score = _find_in_region(dev, name, region, to, th)
-        else:
-            m = dev.wait(name, to, th)
-            cx, cy, score = m.cx, m.cy, m.score
+        reuse_key = a.get("_reuse_match")
+        m = dev.step_matches.pop(reuse_key, None) if reuse_key else None
+        if m is not None and region:
+            x1, y1, x2, y2 = (int(v) for v in region)
+            if not (x1 <= m.cx <= x2 and y1 <= m.cy <= y2):
+                m = None
+        if m is None:
+            if region:
+                cx, cy, score = _find_in_region(dev, name, region, to, th)
+                m = dev.find(name, th)
+            else:
+                m = dev.wait(name, to, th)
+        cx, cy, score = m.cx, m.cy, m.score
         x, y = int(cx) + int(off[0]), int(cy) + int(off[1])
+        # 录制时保存了真实点击位置 at：优先还原“按钮上当时点的那一点”，
+        # 特别是列表卡片、加减号和箭头；显式 offset 仍拥有最高优先级。
+        if not region and not off and isinstance(a.get("at"), (list, tuple)):
+            recorded = dev.matcher.recorded_click(name, m, a.get("at"))
+            if recorded is not None:
+                x, y = recorded
         log.info(f"{head} 点击 [{name}] @({x},{y}) 相似度 {score:.3f}")
-        dev.tap(x, y)
-        _settle_after_tap(dev, float(a.get("settle", 0.45)))
+        occurrence = a.get("attempt") or f"{scope}:{depth}:{head}"
+        dev.tap(x, y, attempt_id=str(a.get("attempt_id")
+                                    or f"recipe:{dev.job_key}:{name}:{occurrence}"),
+                safety=a.get("safety"), event=str(a.get("event", "")), target=name)
+        _settle_after_tap(dev, float(a.get("settle", 0.25)))
         return
 
     if op == "tap_xy":
@@ -364,6 +482,7 @@ def _exec_one(dev: Device, st: Step, log, head: str, depth: int) -> None:
         if not dev.matcher.has(name):
             raise NotFound(f"模板 [{name}] 不存在")
         m = dev.wait(name, float(a.get("timeout", 10)), a.get("threshold"))
+        dev.step_matches[f"wait:{scope}:{head}"] = m
         log.info(f"{head} 出现 {m}")
         return
 
@@ -433,7 +552,7 @@ def _exec_one(dev: Device, st: Step, log, head: str, depth: int) -> None:
         for n in range(times):
             dev.check_cancel()
             log.info(f"{head} 循环 {n + 1}/{times}")
-            exec_steps(dev, sub, log, depth + 1)
+            exec_steps(dev, sub, log, depth + 1, f"{scope}:repeat{n + 1}")
         return
 
     if op == "if":
@@ -441,18 +560,30 @@ def _exec_one(dev: Device, st: Step, log, head: str, depth: int) -> None:
         th = a.get("threshold")
         to = float(a.get("timeout", 0) or 0)
         ok = False
+        found_match = None
         deadline = time.time() + max(0.0, to)
         while True:
             dev.check_cancel()
             dev.screen(True)          # if 常拿来判断「今天这个按钮在不在」，不能读旧帧
-            if dev.exists(cond, th):
+            found_match = dev.find(cond, th) if isinstance(cond, str) else None
+            if found_match is not None:
                 ok = True
                 break
             if time.time() >= deadline:
                 break
             time.sleep(0.25)
         log.info(f"{head} 条件{'成立' if ok else '不成立'} [{cond}]")
-        exec_steps(dev, parse_steps(a.get("then" if ok else "else", [])), log, depth + 1)
+        branch_steps = parse_steps(a.get("then" if ok else "else", []))
+        if ok and isinstance(cond, str) and found_match is not None:
+            # 同一个 if 常紧跟同模板 tap_img（先判断能否领取，再点领取）。
+            # 把这次观察交给它，省掉一次 wait 和重复匹配。
+            for st in branch_steps:
+                if st.op == "tap_img" and _v(st.args) == cond:
+                    st.args["_reuse_match"] = f"if:{scope}:{head}"
+                    dev.step_matches[st.args["_reuse_match"]] = found_match
+                    break
+        exec_steps(dev, branch_steps, log,
+                   depth + 1, f"{scope}:if:{ok}")
         return
 
     if op == "if_red":
@@ -464,7 +595,8 @@ def _exec_one(dev: Device, st: Step, log, head: str, depth: int) -> None:
         hit = ratio >= need
         log.info(f"{head} 红色占比 {ratio * 100:.1f}%（门槛 {need * 100:.0f}%）→ "
                  f"{'有红点' if hit else '没红点'}")
-        exec_steps(dev, parse_steps(a.get("then" if hit else "else", [])), log, depth + 1)
+        exec_steps(dev, parse_steps(a.get("then" if hit else "else", [])), log,
+                   depth + 1, f"{scope}:red:{hit}")
         return
 
     if op == "gift_ok":

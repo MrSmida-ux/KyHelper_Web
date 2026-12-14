@@ -99,9 +99,19 @@ def job_task_reward(dev: Device) -> None:
             break                          # 按钮灰显了 → 领干净了
         x, y, score = pt
         dev.log.info(f"  第 {got + 1} 批：点「全部领取」@({x},{y}) 相似度 {score:.3f}")
-        dev.tap(x, y)
-        _clear_confirm(dev)
+        dev.count_attempt(name="reward_batch")
+        dev.tap(x, y, attempt_id=dev.attempt_id("task_reward_claim", got + 1),
+                safety="consume", event="task_reward_claim_all", target=TASK_ENTRY)
+        confirmed = _clear_confirm(dev)
+        if not confirmed:
+            # 有些批次可能没有二次确认；回到任务页且领取按钮仍可识别时，
+            # 允许下一轮通过按钮状态判断。不能仅凭“没看到弹窗”就无限点。
+            dev.wait_stable(timeout=2)
+            if dev.find("title_tasklist", 0.82) is None and _claim_point(dev) is None:
+                dev.count_unknown(name="reward_batch")
+                raise NotFound("领取后未看到确认框，也无法确认任务页状态，停止继续领取")
         got += 1
+        dev.count_done(name="reward_batch")
 
     if got == 0:
         dev.log.info("  「全部领取」是灰的，今天没有可领的任务奖励，跳过")

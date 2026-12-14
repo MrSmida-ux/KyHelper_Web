@@ -1,6 +1,6 @@
 key: 同盟捐拜
 name: 同盟捐拜
-desc: GUI 录制 · 5 步
+desc: 主页→同盟；快速捐赠气泡存在才捐赠，确认消失且页面稳定才跳过
 steps:
 - home
 - tap_img:
@@ -9,16 +9,37 @@ steps:
     at:
     - 2073
     - 1110
+    safety: safe
+    event: nav_alliance
+# 先确认真的进了同盟主页，不能把入口没点开/加载超时当成“已完成”。
+- wait:
+    target: title_alliance
+    threshold: 0.90
+    timeout: 12
+# 气泡出现：立即继续；气泡消失：必须连续 2 秒看到同盟标题且无 CONNECTING，
+# 才抛 Skipped。标题丢失/网络持续加载/超时都报状态未知，不做 else 兜底。
+- skip_if_absent:
+    target: rec_同盟捐拜_02
+    page: title_alliance
+    threshold: 0.90
+    page_threshold: 0.90
+    timeout: 10
+    hold: 2.0
+    message: 同盟主页已确认且快速捐赠气泡连续消失，今日已领取/完成
 - tap_img:
     target: rec_同盟捐拜_02
     timeout: 6
     at:
     - 942
     - 1157
+    safety: safe
+    event: nav_alliance_donate
 - tap_img:
     target: rec_同盟捐拜_03
-    timeout: 6
+    timeout: 8
     at:
     - 1267
     - 1284
+    safety: consume
+    event: donate_confirm
 - home

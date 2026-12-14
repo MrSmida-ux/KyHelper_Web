@@ -187,6 +187,14 @@ def resolved_options(job: Job, stored: dict[str, dict[str, list[str]]]) -> dict[
         key = str(opt.get("key", ""))
         if key not in saved:
             continue
+        # 次数模式是动态追加的单选选项，按 choices 校验；不能因为不是 number
+        # 就落入普通多选分支后被丢掉。
+        if opt.get("key", "").endswith("_mode") and opt.get("single"):
+            allowed = [str(c.get("v")) for c in (opt.get("choices") or [])]
+            picked = [v for v in saved[key] if v in allowed]
+            if picked:
+                out[key] = picked[:1]
+            continue
         # 数值型选项：只留一个落在 [min,max] 的整数
         if opt.get("type") == "number":
             try:

@@ -20,7 +20,8 @@ from __future__ import annotations
 
 import time
 
-from core.device import Device
+from core.device import Device, NotFound
+from core.flows import is_connecting, wait_connecting
 
 REF_W = 2560
 
@@ -154,6 +155,62 @@ def reset_to_one(dev: Device) -> bool:
         return True
     dev.log.info("  RESET 没生效，改用减号一路退到 1")
     return _probe_minus_to_one(dev)
+
+
+def close_sweep_result(dev: Device, *, timeout: float = 20.0,
+                       attempt_id: str = "", event: str = "sweep_result_ok",
+                       detail_anchor: str = "btn_back_relic",
+                       team_anchor: str = "btn_teams_relic") -> str:
+    """确认扫荡奖励已处理并离开结果状态。
+
+    返回：
+    - ``confirmed``：实际点到了奖励确认，随后确认按钮消失或详情页返回；
+    - ``returned``：看到过奖励结果，但没抓到按钮便回到详情页；调用方必须按
+      “消耗已发生、奖励关闭未直接确认”处理，不能虚报完整成功。
+
+    只有 CONNECTING、或直接按返回不算确认；超时抛 NotFound，由调用方记 unknown，
+    且不得继续下一次消耗。
+    """
+    deadline = time.time() + timeout
+    clicked = False
+    saw_result = False
+    while time.time() < deadline:
+        dev.check_cancel()
+        dev.screen(True)
+        if is_connecting(dev):
+            if not wait_connecting(dev, timeout=90):
+                raise NotFound("扫荡奖励结算期间 CONNECTING 超时，结果未知")
+            deadline = max(deadline, time.time() + 5)
+            dev.screen(True)
+
+        # 奖励确认可能比标题晚到；也兼容通用礼物确认皮肤。
+        ok = dev.find("btn_gift_ok_relic", 0.86)
+        if ok is None and dev.exists("title_gift", 0.94):
+            ok = dev.find("btn_gift_confirm", 0.88)
+        if ok is not None:
+            saw_result = True
+            dev.log.info(f"  关闭扫荡奖励 @({ok.cx},{ok.cy})")
+            dev.tap(ok.cx, ok.cy, attempt_id=attempt_id,
+                    safety="consume", event=event, target=ok.name)
+            clicked = True
+            time.sleep(0.4)
+            continue
+
+        if dev.exists("title_gift_relic", 0.86) or dev.exists("title_gift", 0.94):
+            saw_result = True
+
+        # 详情页两个稳定锚点：左下返回与顶部队伍信息。奖励页关闭后才允许返回。
+        if (dev.exists(detail_anchor, 0.90)
+                and dev.exists(team_anchor, 0.86)):
+            if clicked or saw_result:
+                return "confirmed" if clicked else "returned"
+            # 确认后已经直接回到详情页（奖励页可能一闪而过）。不能仅凭这一帧
+            # 推断成功；继续观察到超时，避免把点击未受理当成已领奖。
+        time.sleep(0.3)
+
+    shot = dev.dump("sweep_result_unconfirmed") if dev.save_on_fail else ""
+    raise NotFound("扫荡发出后未能确认奖励页/奖励关闭，结果未知，停止后续消耗"
+                   + (f"（现场：{shot}）" if shot else ""))
 
 
 def set_count(dev: Device, count: int) -> int:

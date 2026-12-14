@@ -102,7 +102,10 @@ def claim_all(dev: Device) -> None:
     阈值都按 0.90 判：这几个按钮长得像（橙红外框 + 白字），互相之间会误匹配到
     0.87 左右，真命中都是 1.000，所以卡在 0.90 才不会点错按钮。
     """
-    if not dev.tap_any(CLAIM_TPLS, timeout=6, threshold=0.85):
+    dev.count_attempt(name="claim")
+    if not dev.tap_any(CLAIM_TPLS, timeout=6, threshold=0.85,
+                       attempt_id=dev.attempt_id("dispatch_claim", "all"),
+                       safety="consume", event="dispatch_claim_all"):
         name, score = dev.best_any(CLAIM_TPLS)
         raise NotFound(f"派遣页没找到 [全部领取] 按钮：最高 {name} {score:.2f}")
     time.sleep(1.6)
@@ -121,10 +124,12 @@ def claim_all(dev: Device) -> None:
             continue
         # 回到派遣页，或者「同队伍再度派遣」的询问框已经盖上来，都算弹窗走完
         if dev.exists_any(TITLE_TPLS, 0.85) or dev.exists("btn_dialog_yes", 0.90):
+            dev.count_done(name="claim")
             return
         time.sleep(0.8)
 
-    dev.log.warning("  领奖弹窗没有全部关掉，继续往下走")
+    dev.count_unknown(name="claim")
+    dev.log.warning("  领奖弹窗没有全部关掉；领取结果未完全确认，停止后续再派遣")
 
 
 def redispatch(dev: Device) -> bool:
@@ -137,7 +142,10 @@ def redispatch(dev: Device) -> bool:
         dev.check_cancel()
         if dev.exists("btn_dialog_yes", 0.90):
             dev.log.info("  弹出「是否使用同队伍再度派遣」→ 是")
-            if dev.tap_img("btn_dialog_yes", timeout=4, threshold=0.90):
+            if dev.tap_img("btn_dialog_yes", timeout=4, threshold=0.90,
+                           attempt_id=dev.attempt_id("dispatch_redispatch", "yes"),
+                           safety="consume", event="dispatch_redispatch_yes"):
+                dev.count_attempt(name="redispatch")
                 dev.wait_stable(timeout=12)
                 return True
         if dev.exists_any(TITLE_TPLS, 0.85):
@@ -170,19 +178,26 @@ def job_dispatch(dev: Device) -> None:
     open_dispatch(dev)
 
     if not find_returned(dev):
+        dev.count_stop("没有已归来的队伍", "claim")
         dev.log.info("  列表里没有「已归来」的队伍，今天这轮没什么可领的")
         dev.notify("派遣：没有已归来的队伍（冷却中，3~12 小时后再来）")
         raise Skipped("派遣列表里没有「已归来」")
 
     dev.log.info("  有队伍已归来，领取奖励")
     claim_all(dev)
+    if dev.current_result is not None and dev.current_result.unknown:
+        ensure_home(dev)
+        return
 
     if redispatch(dev):
         if verify_dispatched(dev):
+            dev.count_done(name="redispatch")
             dev.log.info("  ✓ 已用同队伍再派遣一轮")
         else:
+            dev.count_unknown(name="redispatch")
             dev.log.warning("  点了「是」但没确认到派遣成功，请留意")
     else:
+        dev.count_stop("未出现同队伍再派遣询问框", "redispatch")
         # 奖励已经领到了，再派遣失败不该让整个任务算失败
         dev.log.warning("  没等到「同队伍再度派遣」的询问框，本轮只领奖、未再派遣")
         dev.notify("派遣奖励已领取，但没能自动再派遣，请手动点一下派遣")

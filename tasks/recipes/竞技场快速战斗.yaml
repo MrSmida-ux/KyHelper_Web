@@ -9,18 +9,24 @@ steps:
     at:
     - 1292
     - 1357
+    safety: safe
+    event: nav_adventure
 - tap_img:
     target: rec_竞技场快速战斗_02
     timeout: 6
     at:
     - 780
     - 1115
+    safety: safe
+    event: nav_arena_entry
 - tap_img:
     target: rec_竞技场快速战斗_03
     timeout: 6
     at:
     - 900
     - 703
+    safety: safe
+    event: nav_arena_1v1
 - if:
     target: rec_竞技场快速战斗_04
     threshold: 0.9
@@ -39,6 +45,12 @@ steps:
         at:
         - 1250
         - 1068
+    - note: 与 3v3 相同，可能再弹一层竞技场币奖励，等渲染后再关一次
+    - sleep: 1
+    - tap_img:
+        target: btn_claim_close
+        timeout: 3
+        optional: true
     else:
     - note: 没有可领取的竞技币（时间奖励 0/时，领取按钮是灰的）→ 跳过领取
 - tap_img:
@@ -59,9 +71,20 @@ steps:
     at:
     - 1514
     - 1047
+    safety: consume
+    event: arena1_skip_confirm
+# 与 3v3 共用结果页锚点：MAX 后看到“纪录”选中页签才算完成。
+- wait:
+    target: arena_record_tab
+    threshold: 0.90
+    timeout: 30
+# 1v1 的 09 是左上角返回，不是确定；保留原热区，回到竞技场主页面。
 - tap_img:
     target: rec_竞技场快速战斗_09
     timeout: 6
     at:
     - 85
     - 78
+    safety: safe
+    event: nav_arena_back
+- home

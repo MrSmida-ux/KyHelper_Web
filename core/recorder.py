@@ -163,6 +163,16 @@ class Recording:
             "index": len(self.steps),
         }
 
+    def attach_result(self, index: int, evidence: dict) -> None:
+        """把点击后的帧号/页面候选附到指定步骤，不推断必然因果。"""
+        try:
+            step = self.steps[index - 1]
+            if isinstance(step, dict) and isinstance(step.get("tap_img"), dict):
+                # 只保留可序列化的小对象；不保存截图本身或任何网络数据。
+                step["tap_img"]["after"] = evidence
+        except (IndexError, TypeError):
+            pass
+
     def add_cmd(self, op: str, value=None) -> dict:
         if value is None:
             self.steps.append(op)

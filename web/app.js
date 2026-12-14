@@ -18,7 +18,86 @@ const S = {
   alertTs: 0,           // 已经弹过的提示时间戳
   orderFile: 'tasks/order.json',   // 排序文件路径（服务端给，打包后在 exe 目录）
   update: null,         // 服务端给的最新版本/下载进度
+  runSummary: null,     // 最近一轮完整统计（dict）
+  runSummaryKey: '',    // 当前统计的轮次标识（started_at）
+  summaryArmed: false,  // 本页面确认过正在执行，结束后允许自动弹一次
+  autoSummaryKey: '',   // 已自动弹出过的轮次，防止轮询重复弹窗
 };
+
+const TASK_STATUS_LABELS = Object.freeze({
+  pending: '等待', running: '执行中', ok: '完成', partial: '部分完成',
+  fail: '失败', skip: '跳过', unknown: '结果未知',
+});
+const SUMMARY_STATUS_ORDER = ['ok', 'partial', 'skip', 'fail', 'unknown',
+                              'pending', 'running'];
+
+function runStatusLabel(status) {
+  return TASK_STATUS_LABELS[status] || (status ? String(status) : '未知');
+}
+
+function runStatusClass(status) {
+  return Object.prototype.hasOwnProperty.call(TASK_STATUS_LABELS, status)
+    ? status : 'unknown';
+}
+
+function runSummaryKey(summary) {
+  if (!summary || typeof summary !== 'object') return '';
+  // started_at 是每轮 RunSummary 的稳定标识；轮询拿到的是新对象，
+  // 不能用对象引用比较，也不能用会变化的 duration。
+  if (summary.started_at !== undefined && summary.started_at !== null
+      && summary.started_at !== '') {
+    return 'started:' + String(summary.started_at);
+  }
+  const results = Array.isArray(summary.results) ? summary.results : [];
+  const first = results[0];
+  if (first && first.started_at !== undefined && first.started_at !== null
+      && first.started_at !== '') {
+    return 'result:' + String(first.started_at);
+  }
+  if (results.length) {
+    // 兼容旧后端/测试数据的兜底；正常数据一定有 started_at。
+    return 'fallback:' + results.map((r) =>
+      `${r.job_key || ''}:${r.started_at || ''}:${r.status || ''}`).join('|');
+  }
+  return '';
+}
+
+function runStatusCounts(summary) {
+  const counts = {};
+  const results = summary && Array.isArray(summary.results) ? summary.results : [];
+  if (results.length) {
+    for (const r of results) {
+      const status = String((r && r.status) || 'pending');
+      counts[status] = (counts[status] || 0) + 1;
+    }
+  } else if (summary && summary.status_counts && typeof summary.status_counts === 'object') {
+    for (const [status, n] of Object.entries(summary.status_counts)) {
+      const value = Number(n);
+      if (Number.isFinite(value) && value > 0) counts[status] = value;
+    }
+  }
+  return counts;
+}
+
+function formatRunDuration(value) {
+  const seconds = Number(value);
+  if (!Number.isFinite(seconds) || seconds < 0) return '';
+  const total = Math.max(0, Math.round(seconds));
+  if (total < 60) return `总耗时 ${total} 秒`;
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  if (mins < 60) return `总耗时 ${mins} 分 ${String(secs).padStart(2, '0')} 秒`;
+  const hours = Math.floor(mins / 60);
+  return `总耗时 ${hours} 小时 ${mins % 60} 分 ${secs} 秒`;
+}
+
+function shouldAutoOpenRunSummary(summary, opts) {
+  const { running, wasRunning, armed, openedKey } = opts || {};
+  if (running || (!wasRunning && !armed)) return false;
+  if (!summary || !Array.isArray(summary.results) || !summary.results.length) return false;
+  const key = runSummaryKey(summary);
+  return !!key && key !== openedKey;
+}
 
 // 上一次渲染录制面板时用的 key。换了一次录制才回填输入框，
 // 否则状态轮询每 1.6 秒会把用户正在打的任务名冲掉（还会打断中文输入法）。
@@ -569,7 +648,7 @@ function renderTasks(state) {
     if (!li) continue;
     let badge = li.querySelector('.badge');
     li.classList.toggle('running', t.status === 'running');
-    const label = { pending: '等待', running: '执行中', ok: '完成', fail: '失败', skip: '跳过' }[t.status];
+    const label = t.status ? runStatusLabel(t.status) : '';
     if (label) {
       if (!badge) {
         badge = document.createElement('span');
@@ -599,6 +678,97 @@ function renderTasks(state) {
 
 function refreshState() {
   return api('/api/state').then(applyState).catch(() => {});
+}
+
+// ---------------------------------------------------------------- 本轮统计
+function renderRunSummary(summary) {
+  const data = summary && typeof summary === 'object' ? summary : {};
+  const results = Array.isArray(data.results) ? data.results : [];
+  const counts = runStatusCounts(data);
+  const countsEl = $('runSummaryCounts');
+  countsEl.replaceChildren();
+
+  const statuses = Object.keys(counts).sort((a, b) => {
+    const ia = SUMMARY_STATUS_ORDER.indexOf(a);
+    const ib = SUMMARY_STATUS_ORDER.indexOf(b);
+    return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib) || a.localeCompare(b);
+  });
+  for (const status of statuses) {
+    const badge = document.createElement('span');
+    badge.className = 'badge ' + runStatusClass(status);
+    badge.textContent = `${runStatusLabel(status)} ${counts[status]}`;
+    countsEl.append(badge);
+  }
+  if (!statuses.length) countsEl.textContent = '暂无状态计数';
+
+  $('runSummaryDuration').textContent = formatRunDuration(data.duration);
+  const aborted = $('runSummaryAborted');
+  const reason = data.aborted_reason
+    || (data.stopped ? '用户手动停止，未执行的任务已标记为跳过。' : '');
+  aborted.textContent = reason ? `已中止：${reason}` : '';
+  aborted.hidden = !reason;
+
+  const tbody = $('runSummaryRows');
+  tbody.replaceChildren();
+  for (const r of results) {
+    const result = r && typeof r === 'object' ? r : {};
+    const status = String(result.status || 'pending');
+    const tr = document.createElement('tr');
+
+    const nameTd = document.createElement('td');
+    nameTd.className = 'task-name';
+    nameTd.textContent = result.job_name || result.job_key || '未命名任务';
+    if (result.job_key) nameTd.title = result.job_key;
+
+    const statusTd = document.createElement('td');
+    const badge = document.createElement('span');
+    badge.className = 'badge ' + runStatusClass(status);
+    badge.textContent = runStatusLabel(status);
+    statusTd.append(badge);
+
+    const countTd = document.createElement('td');
+    countTd.className = 'count-text';
+    countTd.textContent = result.count_text || '—';
+
+    const msgTd = document.createElement('td');
+    msgTd.className = 'result-msg';
+    if (status === 'fail' || status === 'unknown') msgTd.classList.add('is-error');
+    else if (status === 'partial') msgTd.classList.add('is-warn');
+    msgTd.textContent = result.message || '';
+
+    tr.append(nameTd, statusTd, countTd, msgTd);
+    tbody.append(tr);
+  }
+
+  const table = document.querySelector('#runSummaryDlg .summary-table');
+  table.hidden = results.length === 0;
+  $('runSummaryEmpty').hidden = results.length > 0;
+}
+
+function openRunSummary(summary) {
+  const data = summary || S.runSummary;
+  if (!data || typeof data !== 'object') {
+    toast('本次还没有详细统计');
+    return;
+  }
+  S.runSummary = data;
+  S.runSummaryKey = runSummaryKey(data);
+  renderRunSummary(data);
+  $('runSummaryDlg').hidden = false;
+}
+
+function closeRunSummary() {
+  $('runSummaryDlg').hidden = true;
+}
+
+function updateRunSummaryControls(lastSummary) {
+  const text = String(lastSummary || '');
+  const summaryBtn = $('summary');
+  summaryBtn.textContent = text;
+  summaryBtn.hidden = !text;
+  summaryBtn.disabled = !S.runSummary;
+  summaryBtn.title = S.runSummary ? '点击查看本次执行统计' : '当前没有详细统计';
+  $('btnRunSummary').hidden = !S.runSummary;
 }
 
 // ---------------------------------------------------------------- 任务改名
@@ -653,7 +823,14 @@ async function stateLoop() {
 }
 
 function applyState(st) {
-  S.running = st.running;
+  const wasRunning = S.running;
+  S.running = !!st.running;
+  if (S.running && !wasRunning) {
+    // 本页面亲眼看到新一轮开始，结束后才允许自动弹窗；首次打开页面时
+    // 即使服务端恰好空闲，也不要把上一次的统计重新弹出来。
+    S.summaryArmed = true;
+    S.autoSummaryKey = '';
+  }
   S.recording = st.recording;
   S.connected = st.connected;
   // 这一份以前没人赋值：S.tasks 一直是空数组，[].every() 恒为 true，
@@ -721,11 +898,38 @@ function applyState(st) {
   renderTasks(st);
 
   S.stopping = !!st.stopping;
+
+  // 新接口给完整 dict；旧服务没有这个字段时保留已有数据，避免一次轮询
+  // 把还没来得及打开的统计清掉。start_run 会显式返回 null 清空上一轮。
+  if (Object.prototype.hasOwnProperty.call(st, 'last_run_summary')) {
+    const incoming = st.last_run_summary;
+    if (incoming && typeof incoming === 'object' && !Array.isArray(incoming)) {
+      S.runSummary = incoming;
+      S.runSummaryKey = runSummaryKey(incoming);
+    } else if (incoming === null) {
+      S.runSummary = null;
+      S.runSummaryKey = '';
+    }
+  }
+
+  const runEnded = !S.running && (wasRunning || S.summaryArmed);
+  if (runEnded && shouldAutoOpenRunSummary(S.runSummary, {
+    running: S.running,
+    wasRunning,
+    armed: S.summaryArmed,
+    openedKey: S.autoSummaryKey,
+  })) {
+    const key = runSummaryKey(S.runSummary);
+    S.autoSummaryKey = key;
+    openRunSummary(S.runSummary);
+  }
+  if (runEnded) S.summaryArmed = false;
+
   $('btnRun').disabled = st.running || S.recording !== null;
   // 停止中把按钮留着但改文案：用户能看出「已经收到了」，不是点了没反应
   $('btnStop').disabled = !st.running;
   $('btnStop').textContent = st.stopping ? '■ 停止中…' : '■ 停止';
-  $('summary').textContent = st.last_summary || '';
+  updateRunSummaryControls(st.last_summary);
   $('dot').className = 'dot ' + (st.connected ? (st.running ? 'busy' : 'on') : 'off');
   $('connText').textContent = st.stopping
     ? '正在停止…'
@@ -852,9 +1056,20 @@ $('btnRun').onclick = async () => {
   if (!keys.length) return toast('先勾选要执行的任务', true);
   const r = await api('/api/run', { keys });
   if (!r.ok) return toast(r.hint || '启动失败', true);
+  // 即使任务快到在第一次状态轮询前就结束，也知道这是本页面启动的一轮。
+  S.summaryArmed = true;
+  S.autoSummaryKey = '';
   toast(`开始执行 ${r.count} 个任务`);
   logBox.scrollTop = logBox.scrollHeight;
   refreshState();
+};
+
+$('btnRunSummary').onclick = () => openRunSummary();
+$('summary').onclick = () => openRunSummary();
+$('runSummaryClose').onclick = closeRunSummary;
+$('runSummaryOk').onclick = closeRunSummary;
+$('runSummaryDlg').onclick = (e) => {
+  if (e.target === $('runSummaryDlg')) closeRunSummary();
 };
 
 $('btnStop').onclick = async () => {
@@ -1118,6 +1333,10 @@ for (const chip of document.querySelectorAll('.chip')) {
 }
 
 document.addEventListener('keydown', (e) => {
+  if (!$('runSummaryDlg').hidden) {
+    if (e.key === 'Escape') { e.preventDefault(); closeRunSummary(); }
+    return;
+  }
   if (!$('orderDlg').hidden) {
     if (e.key === 'Escape') { e.preventDefault(); return closeOrderDlg(); }
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {

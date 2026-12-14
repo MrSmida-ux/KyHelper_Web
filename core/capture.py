@@ -67,8 +67,14 @@ class Capture:
         self._img: np.ndarray | None = None
         self._img_seq = -1
         self._dec_at = 0.0
-        self.ttl = 0.12                   # 解出来的画面在这个时间内复用
+        self.ttl = 0.12                   # 兼容旧诊断；同一帧号现在始终复用
         self._dlock = threading.Lock()
+        self._raw: np.ndarray | None = None
+        self._raw_seq = -1
+        self._geo_sig: tuple | None = None
+        self.decode_count = 0
+        self.refit_count = 0
+        self.frame_cache_hits = 0
 
         # 预览小图
         self._pjpeg = b""
@@ -269,29 +275,51 @@ class Capture:
             img = cv2.resize(img, (2560, 1440), interpolation=interp)
         return img
 
+    def _geometry_signature(self) -> tuple:
+        """画布几何变化时，同一 JPEG 只需重新裁切/缩放，不必重新解码。"""
+        g = getattr(self.s, "geo", None) or {}
+        return (
+            round(float(g.get("x", 0)), 2), round(float(g.get("y", 0)), 2),
+            round(float(g.get("w", 0)), 2), round(float(g.get("h", 0)), 2),
+            int(getattr(self.s, "vw", 0)), int(getattr(self.s, "vh", 0)),
+        )
+
     def frame(self, force: bool = False) -> np.ndarray | None:
         """最新一帧（BGR，2560×1440，等价于模拟器截图）。
 
-        screencast 一秒推 40~50 帧，每个决策周期都重新解一遍 3.7MP JPEG
-        纯属浪费（一次 20~30ms）。这里做两层复用：
-          · 同一帧号只解一次（一轮决策里 N 次识别共用一张图）
-          · 解出来的图在 `ttl` 秒内一直可用（决策循环 3~4Hz，没必要跟着 50fps 解）
-        动作类操作会让 Device 传 force=True，保证看到的是点完之后的新画面。
+        关键不变量：同一个 ``seq`` 的像素内容不可变，因此 ``force`` 也不能
+        成为重复解码同一帧的理由。点击后的“必须看新画面”由 Device 根据动作
+        前的 ``cap.seq`` 等待新帧完成，而不是靠强制刷新旧 JPEG。
+
+        这里缓存两层：原始解码图（几何变化时可重新裁切）和归一化图
+        （供所有模板匹配共用）。
         """
         with self._lock:
             jpg, seq = self._jpeg, self._jpeg_seq
         if not jpg:
             return None
-        if not force:
-            with self._dlock:
-                if self._img is not None and (time.time() - self._dec_at) < self.ttl:
-                    return self._img
-        img = self._decode(jpg, gray=False)
-        if img is None:
-            return None
-        img = self._fit(img)
+        geoSig = self._geometry_signature()
         with self._dlock:
+            if self._img is not None and self._img_seq == seq and self._geo_sig == geoSig:
+                self.frame_cache_hits += 1
+                return self._img
+            raw = self._raw if self._raw_seq == seq else None
+
+        if raw is None:
+            raw = self._decode(jpg, gray=False)
+            if raw is None:
+                return None
+            self.decode_count += 1
+            with self._dlock:
+                self._raw, self._raw_seq = raw, seq
+
+        img = self._fit(raw)
+        self.refit_count += 1
+        with self._dlock:
+            # 解码期间可能又来了更新帧；当前调用仍返回它开始时拿到的 seq，
+            # 并把该版本缓存下来。下一次调用会自然取到更新的 seq。
             self._img, self._img_seq = img, seq
+            self._geo_sig = geoSig
             self._dec_at = time.time()
             self._gray = None
             self._gray_seq = -1
@@ -310,6 +338,12 @@ class Capture:
         with self._dlock:
             self._gray, self._gray_seq = g, seq
         return g
+
+    def gray_with_seq(self, force: bool = False) -> tuple[np.ndarray | None, int]:
+        """返回 (灰度图, 对应的帧号)，供 Device 做同帧匹配缓存。"""
+        g = self.gray(force=force)
+        with self._dlock:
+            return g, self._gray_seq
 
     def full_jpeg(self) -> bytes:
         with self._lock:

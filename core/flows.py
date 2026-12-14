@@ -30,6 +30,75 @@ def is_home(dev: Device) -> bool:
     return False
 
 
+def is_connecting(dev: Device) -> bool:
+    """游戏右下角的 CONNECTING：请求/转场未完成，此时不能当作按钮消失。"""
+    return bool(dev.matcher.has("connecting")
+                and dev.exists("connecting", 0.88))
+
+
+def wait_connecting(dev: Device, timeout: float = 90.0) -> bool:
+    """若出现 CONNECTING，只等待它消失；超时返回 False，绝不继续导航/消耗。"""
+    if not is_connecting(dev):
+        return True
+    dev.log.info("  游戏正在 CONNECTING，等待响应/渲染完成…")
+    deadline = time.time() + max(0.0, timeout)
+    while time.time() < deadline:
+        dev.check_cancel()
+        dev.screen(True)
+        if not is_connecting(dev):
+            return True
+        time.sleep(0.35)
+    dev.log.warning("  CONNECTING 持续超时，保持当前页面，不再发送导航动作")
+    return False
+
+
+def _known_overlay(dev: Device) -> str:
+    """只在看到明确标题/特征时返回遮挡类型，不用通用“确定”按钮猜页面。"""
+    checks = (
+        ("ap_refill", "title_ap_refill", 0.88),
+        ("gift", GIFT_TITLE, GIFT_TITLE_TH),
+        ("result", "result_title", 0.88),
+        ("result", "yice_result_title", 0.88),
+        ("battle_end", BATTLE_END_TITLE, BATTLE_END_THRESHOLD),
+        ("reward", "title_reward", 0.88),
+        ("summon_result", "title_summon_result", 0.88),
+        ("announcement", "btn_announce_close", 0.90),
+    )
+    for pid, name, threshold in checks:
+        if dev.matcher.has(name) and dev.exists(name, threshold):
+            return pid
+    return ""
+
+
+def _wait_after_nav(dev: Device, timeout: float) -> str:
+    """导航后等确定结果：主页 / 已知遮挡 / 连接中结束。
+
+    主页一出现立即返回，避免固定 wait_stable 白等；看到已知弹窗也立刻交回
+    ensure_home 处理。CONNECTING 期间不超时退出，直到总上限耗尽。
+    """
+    deadline = time.time() + max(0.0, timeout)
+    announced = False
+    while time.time() < deadline:
+        dev.check_cancel()
+        dev.screen(True)
+        if is_connecting(dev):
+            if not announced:
+                dev.log.info("  CONNECTING 中，继续等待页面就绪")
+                announced = True
+            if not wait_connecting(dev, timeout=90):
+                return "connecting_timeout"
+            # 连接恢复后给新页面一个短渲染窗口，不沿用已耗尽的导航超时。
+            deadline = max(deadline, time.time() + 2.0)
+            continue
+        overlay = _known_overlay(dev)
+        if overlay:
+            return overlay
+        if is_home(dev):
+            return "home"
+        time.sleep(0.25)
+    return "timeout"
+
+
 def cancel_ap_refill(dev: Device) -> bool:
     """体力不足时游戏会弹「AP回复」框：是否花 晶石×100 换 AP×100。
 
@@ -135,7 +204,10 @@ BATTLE_QUIET_HOLD = 6.0
 # 疾走讨伐战等）打完都停在同一个 Result 页上，[关闭] 按钮位置/皮肤每期可能变，
 # 但「Result」大字和「关闭」二字稳定 —— 和异策战任务里用的是同一套模板。
 # 结算页会把返回键吃掉：不点[关闭]，连按返回也回不到主页 → 后续任务连锁失败。
-RESULT_SIGNALS = ("result_title", "yice_result_title", "yice_result_close", "yice_close_word")
+# 只有“标题”能证明当前是结算页。关闭按钮是通用橙/米色样式，曾在派遣加速
+# 确认框的取消按钮上达到 0.879；把它当页面证据会导致盲点和重复点击。
+RESULT_TITLE_SIGNALS = ("result_title", "yice_result_title")
+RESULT_SIGNALS = RESULT_TITLE_SIGNALS
 RESULT_CLOSE_THRESHOLD = 0.86
 
 # 「无限讨伐战」这类活动的结算页是另一套皮肤：整屏「Battle End」大字 + 右下角
@@ -147,11 +219,8 @@ BATTLE_END_THRESHOLD = 0.88
 
 
 def _result_shown(dev: Device) -> bool:
-    thresholds = {"result_title": 0.88, "yice_result_title": 0.88,
-                  "yice_result_close": RESULT_CLOSE_THRESHOLD,
-                  "yice_close_word": 0.82}
-    for tpl in RESULT_SIGNALS:
-        if dev.matcher.has(tpl) and dev.exists(tpl, thresholds.get(tpl, 0.86)):
+    for tpl in RESULT_TITLE_SIGNALS:
+        if dev.matcher.has(tpl) and dev.exists(tpl, 0.88):
             return True
     return False
 
@@ -172,8 +241,10 @@ def close_result_page(dev: Device, rounds: int = 4, settle_wait: float = 6.0) ->
 
     closed = False
     for page in range(max(1, rounds)):
-        # 首屏等结算渲染（战斗→结算转场慢），后续页等得短一点
-        deadline = time.time() + (settle_wait if page == 0 else 4.0)
+        # 首屏等结算渲染（战斗→结算转场慢），后续页等得短一点。
+        # 即使 settle_wait=0 也至少检查当前帧一次，否则“已看到标题”反而不处理。
+        wait_this_round = settle_wait if page == 0 else 4.0
+        deadline = time.time() + max(0.05, wait_this_round)
         shown = False
         while time.time() < deadline:
             dev.check_cancel()
@@ -226,7 +297,8 @@ def close_battle_end_page(dev: Device, rounds: int = 3, settle_wait: float = 5.0
         return False
     closed = False
     for page in range(max(1, rounds)):
-        deadline = time.time() + (settle_wait if page == 0 else 4.0)
+        wait_this_round = settle_wait if page == 0 else 4.0
+        deadline = time.time() + max(0.05, wait_this_round)
         shown = False
         while time.time() < deadline:
             dev.check_cancel()
@@ -437,73 +509,89 @@ def ensure_home(dev: Device, tries: int = 5, grace: float = 10.0) -> bool:
         dev.log.warning(f"  主页锚点模板 [{tpl}] 不存在，跳过主页检查")
         return True
 
+    dev.screen(True)
+    if not wait_connecting(dev):
+        return False
+    if is_home(dev):
+        return True
+
     # 战斗中按返回会弹出游戏菜单（连按会弹两次），先等它打完
     if in_battle(dev):
         dev.log.info("  还在战斗中，等打完再回主页")
         wait_battle_end(dev)
 
-    # AP 回复购买框 / 广告弹窗 / 召唤结果页会盖住主页锚点和底部导航，先关掉再判断
+    # AP 回复/派遣加速等消耗确认框必须先凭专用标题识别，只取消。
     cancel_ap_refill(dev)
     dismiss_ads(dev)
     close_summon_result(dev)
     dismiss_announcements(dev)
-    # 战斗结算页会吃掉返回键：不点[关闭]，后面点首页/按返回都没用。
-    # 先在这里兜底关掉（录制任务打完战斗停在结算页时就靠它）。
-    close_result_page(dev)
-    # 「Battle End」是另一套皮肤的结算页（无限讨伐战这类），同样吃返回键
-    # SKIP 出来的浮层是半透明的，标题只有 0.81 → 这里放低阈值认它
-    close_battle_end_page(dev, title_th=0.78)
+    # 只有确实看到结算标题才进入等待/关闭；不能因为模板文件存在，就在每个
+    # 普通页面先等 3~6 秒。晚到的结算由 _wait_after_nav 继续观察。
+    if _result_shown(dev):
+        close_result_page(dev, settle_wait=0)
+    if dev.exists(BATTLE_END_TITLE, 0.78):
+        close_battle_end_page(dev, title_th=0.78, settle_wait=0)
     # 救援战「报酬一览」是模态面板，点偏[关闭]后会留着盖住主页 → 同样兜底关掉
-    close_reward_page(dev)
+    if dev.exists("title_reward", 0.88):
+        close_reward_page(dev)
     # 领奖 / 送礼的「礼物」弹窗同理，而且它最常见（PASS、每日任务、邮件都弹它）
-    close_gift_popup(dev)
+    if dev.exists(GIFT_TITLE, GIFT_TITLE_TH):
+        close_gift_popup(dev, wait=0)
 
     tab = str(dev.cfg.get("game", {}).get("home_tab", "tab_home"))
+    # 暗色底部首页有时不可点。同一页面上的首页点击若无效果，下一轮先返回，
+    # 不要连续重试同一个位置；返回改变页面后，再允许尝试底部首页。
+    back_first = False
     for i in range(max(1, tries)):
         dev.check_cancel()
+        dev.screen(True)
         if is_home(dev):
             return True
+        if is_connecting(dev) and not wait_connecting(dev):
+            return False
         # 半路又进了战斗（录制任务触发的那种）→ 等打完再走，别在战斗里按返回
         if in_battle(dev):
             dev.log.info("  又在战斗中，等打完再回主页")
             wait_battle_end(dev)
             continue
-        # 半路又冒出召唤结果页（抽卡流程没走完）→ 先关它，比按返回键可靠
+        # 只处理当前帧确实看到的遮挡；晚到的弹窗由导航后的状态等待捕获。
         if close_summon_result(dev):
-            _settle(dev, 3)
             continue
-        # 公告弹窗常常晚几秒才渲染出来，盖住主页锚点 → 关掉它，别白按返回键
         if dismiss_announcements(dev):
-            _settle(dev, 3)
             continue
-        # 结算页可能在返回过程中才渲染出来 → 关掉它再继续
-        if close_result_page(dev, settle_wait=3):
-            _settle(dev, 3)
+        if _result_shown(dev) and close_result_page(dev, settle_wait=0):
             continue
-        # Battle End 结算页同理（换成标题大字皮肤的那种）
-        if close_battle_end_page(dev, settle_wait=3, title_th=0.78):
-            _settle(dev, 3)
+        if dev.exists(BATTLE_END_TITLE, 0.78) and close_battle_end_page(
+                dev, settle_wait=0, title_th=0.78):
             continue
-        # 报酬一览面板可能被动画留着 → 关掉再继续
-        if close_reward_page(dev):
-            _settle(dev, 3)
+        if dev.exists("title_reward", 0.88) and close_reward_page(dev):
             continue
-        # 「礼物」弹窗（领奖 / 送礼）晚一两秒才渲染，返回途中才冒出来是常事
-        if close_gift_popup(dev, wait=2.0):
-            _settle(dev, 3)
+        if dev.exists(GIFT_TITLE, GIFT_TITLE_TH) and close_gift_popup(dev, wait=0):
             continue
-        # 底部导航亮着（节点地图、关卡列表、遗迹页等大多数页面都有）→ 直接点「首页」
-        # 一步到位，比一下一下按返回快得多。详情页这类没有导航的才退回按返回键。
-        if dev.matcher.has(tab):
-            hit = dev.find(tab, 0.82)
-            if hit is not None:
-                dev.log.info(f"  点底部[首页]（第 {i + 1} 次）")
-                dev.tap(hit.cx, hit.cy)
-                _settle(dev, 6)
-                if is_home(dev):
-                    return True
+        # 底部导航存在时先试一次「首页」；暗色不可点时下一轮改走左上角返回。
+        # 返回后 back_first 复位，因为新页面可能又有可用的底部首页。
+        hit = (None if back_first else
+               (dev.find(tab, 0.82) if dev.matcher.has(tab) else None))
+        if hit is not None:
+            dev.log.info(f"  点底部[首页]（第 {i + 1} 次）")
+            dev.tap(hit.cx, hit.cy, safety="safe", event="nav_home", target=tab)
+            state = _wait_after_nav(dev, timeout=6)
+            if state == "home":
+                return True
+            if state == "connecting_timeout":
+                return False
+            if state == "timeout":
+                dev.log.info("  底部首页未生效，下一轮先返回，不重复点同一位置")
+            back_first = True
+            continue
         dev.back()
-        _settle(dev, 5)
+        back_first = False
+        state = _wait_after_nav(dev, timeout=6)
+        if state == "home":
+            return True
+        if state == "connecting_timeout":
+            return False
+        # 返回后若已出现可处理的遮挡，下一轮会先关闭；否则可再试底部首页。
 
     # 最后一轮：页面可能还在加载（结算/转场），干等一会儿再判一次
     if grace > 0:

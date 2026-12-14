@@ -26,7 +26,7 @@ from __future__ import annotations
 import time
 
 from core.device import Device, NotFound, Skipped
-from core.flows import ensure_home
+from core.flows import ensure_home, is_connecting, wait_connecting
 
 REF_W = 2560
 
@@ -87,6 +87,12 @@ def _open_list(dev: Device) -> bool:
         while time.time() - t0 < 3.5:
             dev.check_cancel()
             dev.screen(True)
+            if is_connecting(dev):
+                if not wait_connecting(dev, timeout=90):
+                    return False
+                # 网络等待不计入 LIST 动画/打开的 3.5 秒窗口。
+                t0 = time.time()
+                dev.screen(True)
             if _list_open(dev):
                 return True
             time.sleep(0.2)
@@ -113,6 +119,41 @@ def _scan(dev: Device) -> list:
     hits = dev.find_all(BADGE, 0.90)
     hits = [m for m in hits if CARD_Y[0] <= m.cy <= CARD_Y[1]]
     return sorted(hits, key=lambda m: (m.cx, m.cy))
+
+
+def _wait_for_empty_list(dev: Device, timeout: float = 8.0,
+                         hold: float = 1.2) -> tuple[list, str]:
+    """确认“列表已展开且确实没有免费徽章”，而不是加载中/列表未打开。
+
+    返回 (todo, state)：
+    - ready：连续 hold 秒无徽章，可以按“今天没有免费抽”收尾；
+    - found：发现徽章，todo 为当前扫描结果；
+    - unknown：CONNECTING 超时、列表标题丢失或等待超时，不能判定已完成。
+    """
+    deadline = time.time() + timeout
+    empty_since = None
+    while True:
+        dev.check_cancel()
+        dev.screen(True)
+        if is_connecting(dev):
+            if not wait_connecting(dev, timeout=90):
+                return [], "unknown"
+            empty_since = None
+            deadline = max(deadline, time.time() + timeout)
+            continue
+        if not _list_open(dev):
+            return [], "closed"
+        todo = _scan(dev)
+        if todo:
+            return todo, "found"
+        now = time.time()
+        if empty_since is None:
+            empty_since = now
+        elif now - empty_since >= hold:
+            return [], "ready"
+        if now >= deadline:
+            return [], "unknown"
+        time.sleep(0.35)
 
 
 def _free_button(dev: Device):
@@ -254,6 +295,8 @@ def _pull(dev: Device, limit: float = 90) -> bool:
 
 # ---------------------------------------------------------------- 任务
 def job_free_summon(dev: Device) -> None:
+    if dev.current_result is not None:
+        dev.current_result.set_plan(None, "summon")
     if not ensure_home(dev):
         raise NotFound("回不到主页，可能卡在弹窗里")
     if not dev.tap_img("tab_summon", timeout=10, threshold=0.88):
@@ -278,11 +321,34 @@ def job_free_summon(dev: Device) -> None:
             dev.log.warning("  左边 LIST 打不开，收工")
             break
 
-        todo = [m for m in _scan(dev)
+        todo, list_state = _wait_for_empty_list(dev)
+        if list_state == "unknown":
+            shot = dev.dump("summon_list_unstable") if dev.save_on_fail else ""
+            raise NotFound("召唤列表加载/连接状态未确认，不能判定今天没有免费抽"
+                           + (f"（现场：{shot}）" if shot else ""))
+        if list_state == "closed":
+            dev.log.info("  LIST 在扫描时收起，重新展开后再确认")
+            continue
+        todo = [m for m in todo
                 if (round(m.cx / 20), round(m.cy / 20)) not in tried]
         if not todo:
-            dev.log.info("  列表里已经没有带感叹号的卡池了")
-            break
+            if list_state == "found" and tried:
+                dev.log.info("  当前带感叹号的卡池均已处理，再确认列表没有新目标")
+                # 已处理徽章可能尚未消失，不能把同一个位置当新卡池反复进入。
+                # 给列表一次刷新/重扫；仍只有 tried 目标时按本轮处理完毕收尾。
+                fresh, state = _wait_for_empty_list(dev, timeout=4, hold=0.8)
+                if state == "unknown":
+                    raise NotFound("处理后召唤列表状态未确认，停止后续操作")
+                fresh = [m for m in fresh
+                         if (round(m.cx / 20), round(m.cy / 20)) not in tried]
+                if fresh:
+                    todo = fresh
+                else:
+                    dev.log.info("  列表里没有可继续处理的新感叹号卡池")
+                    break
+            else:
+                dev.log.info("  列表已展开并连续确认，没有带感叹号的卡池")
+                break
 
         b = todo[0]
         tried.add((round(b.cx / 20), round(b.cy / 20)))
@@ -310,18 +376,21 @@ def job_free_summon(dev: Device) -> None:
 
         bx, by = _xy(dev, fb.cx + FREE_BTN_OFF[0], fb.cy + FREE_BTN_OFF[1])
         dev.log.info(f"  点免费抽 @({bx},{by})")
-        dev.tap(bx, by)
+        dev.count_attempt(name="summon")
+        dev.tap(bx, by, attempt_id=dev.attempt_id("free_summon", done + 1),
+                safety="consume", event="free_summon", target=BADGE_BTN)
         if not _pull(dev):
-            # 走之前先尽量把弹窗清掉：留着它，后面每个任务都会撞在同一处
-            _tap_skip(dev)
-            time.sleep(1.2)
-            _close_result(dev)
+            # 免费按钮已经发出，不能把“没等到关闭”当成没抽并继续下一个卡池。
+            dev.count_unknown(name="summon")
+            dev.count_stop("免费抽已发出但结果未确认，停止后续卡池", "summon")
             dev.notify("免费召唤点了但没等到[关闭]按钮，先停下，麻烦你看一眼")
-            raise Skipped("免费抽点了没走到结果页收尾（现场截图在 logs/fails）")
+            raise NotFound("免费抽结果未确认（现场截图在 logs/fails），已停止后续消耗")
         done += 1
+        dev.count_done(name="summon")
         dev.log.info(f"  第 {done} 个卡池抽完")
 
     if not done:
+        dev.count_stop("没有带免费感叹号的卡池", "summon")
         _close_list(dev)
         if not ensure_home(dev):
             raise NotFound("回不到主页")

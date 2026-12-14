@@ -7,10 +7,14 @@ steps:
     target: rec_资源收集_02
     timeout: 8
     at: [1288, 1352]
+    safety: safe
+    event: nav_adventure
 - tap_img:
     target: rec_资源收集_03
     timeout: 8
     at: [1830, 1034]
+    safety: safe
+    event: nav_material
 # 页面锚点：进到资源收集页才有「一并收集」，等不到就是没进去，别再往下瞎点
 - wait:
     target: rec_资源收集_04
@@ -20,6 +24,8 @@ steps:
     target: rec_资源收集_04
     timeout: 6
     at: [1083, 953]
+    safety: consume
+    event: material_collect_potion
 # 「确定 → 确认」不是每次都有：当天这边没得领时按钮点了不弹窗，
 # 以前写死等 6 秒就直接判失败。改成可选，认不出就跳过（region 圈住弹窗按钮区，
 # 免得全屏把页面别处的同款红按钮认成确认）
@@ -29,17 +35,23 @@ steps:
     optional: true
     region: [1330, 880, 1720, 1260]
     at: [1506, 1068]
+    safety: consume
+    event: material_confirm_potion
 - tap_img:
     target: rec_资源收集_06
     timeout: 5
     optional: true
     region: [1060, 1130, 1470, 1440]
     at: [1254, 1301]
+    safety: safe
+    event: material_close_potion
 # —— 切到雷格币收集 ——
 - tap_img:
     target: rec_资源收集_07
     timeout: 6
     at: [1625, 214]
+    safety: safe
+    event: nav_material_tab_coin
 - wait:
     target: rec_资源收集_08
     timeout: 8
@@ -47,17 +59,23 @@ steps:
     target: rec_资源收集_08
     timeout: 6
     at: [1105, 962]
+    safety: consume
+    event: material_collect_coin
 - tap_img:
     target: rec_资源收集_09
     timeout: 5
     optional: true
     region: [1350, 860, 1740, 1240]
     at: [1540, 1047]
+    safety: consume
+    event: material_confirm_coin
 - tap_img:
     target: rec_资源收集_10
     timeout: 5
     optional: true
     region: [1080, 1140, 1480, 1440]
     at: [1275, 1310]
+    safety: safe
+    event: material_close_coin
 # 收尾回主页：中途点歪时以前会把游戏留在图鉴/记录页，后面的任务跟着遭殃
 - home

@@ -166,7 +166,10 @@ def _cancel_purchase(dev: Device) -> bool:
 
 def claim_free(dev: Device) -> None:
     """点免费礼物，把「礼物 / 已领取下列物品」弹窗确认掉。"""
-    if not dev.tap_img("btn_free_gift", timeout=6, threshold=FREE_THRESHOLD):
+    dev.count_attempt(name="claim")
+    if not dev.tap_img("btn_free_gift", timeout=6, threshold=FREE_THRESHOLD,
+                       attempt_id=dev.attempt_id("market_free", "once"),
+                       safety="consume", event="market_free_gift"):
         raise NotFound("期间限定里没找到 [免费] 礼物")
 
     for i in range(10):
@@ -174,24 +177,32 @@ def claim_free(dev: Device) -> None:
         # 市场用的是和派遣同一个「礼物」弹窗，优先用那张实战验证过的模板
         if dev.exists("btn_gift_confirm", 0.85):
             dev.log.info("  礼物弹窗 → 确认")
-            dev.tap_img("btn_gift_confirm", timeout=3, threshold=0.85)
+            dev.tap_img("btn_gift_confirm", timeout=3, threshold=0.85,
+                        attempt_id=dev.attempt_id("market_gift_confirm", "once"),
+                        safety="consume", event="market_gift_confirm")
             time.sleep(1.2)
+            dev.count_done(name="claim")
             return
         # 兜底：用户实拍的市场礼物确认按钮（截图分辨率不同时的保险）
         if dev.matcher.has("btn_market_gift_ok") and dev.exists("btn_market_gift_ok", 0.80):
             dev.log.info("  礼物弹窗 → 确认（市场实拍模板）")
-            dev.tap_img("btn_market_gift_ok", timeout=3, threshold=0.80)
+            dev.tap_img("btn_market_gift_ok", timeout=3, threshold=0.80,
+                        attempt_id=dev.attempt_id("market_gift_ok", "once"),
+                        safety="consume", event="market_gift_ok")
             time.sleep(1.2)
+            dev.count_done(name="claim")
             return
         # 点到的不是免费的（弹了购买框）→ 立刻取消，别留着框挡后面的任务
         if i >= 2 and _cancel_purchase(dev):
             raise Skipped("市场点到的不是免费礼物（弹了购买框），已取消")
         # 有些时候弹窗会直接跳过（比如网络慢），回到市场页也算领完
         if dev.exists("tab_limited", 0.85) and not dev.exists("title_gift", 0.80):
+            dev.count_done(name="claim")
             return
         time.sleep(0.6)
 
-    dev.log.warning("  领奖弹窗没等到确认按钮，继续往下走")
+    dev.count_unknown(name="claim")
+    dev.log.warning("  点了免费礼物但结果未确认；停止后续领取，避免重复消费")
 
 
 def job_market_free(dev: Device) -> None:
