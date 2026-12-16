@@ -67,5 +67,40 @@ class StoryNavTests(unittest.TestCase):
         self.assertEqual(dev.story_taps, 1)
 
 
+class StoryThresholdGapDev(StoryNavFakeDev):
+    """冒险页标题分数约 0.85、MAIN STORY 入口晚几帧出现（同 ruins 的阈值缝）。"""
+
+    def __init__(self):
+        super().__init__()
+        self.home = False
+        self.entry_polls = 0
+
+    def exists(self, name, threshold=None):
+        if name == "title_mainstory":
+            return self.story
+        if name == "title_adventure":
+            return (threshold if threshold is not None else 1.0) <= 0.82
+        if name == "btn_mainstory_entry":
+            self.entry_polls += 1
+            return self.entry_polls >= 3
+        return False
+
+    def find(self, name, threshold=None, region=None):
+        if name == "btn_mainstory_entry" and self.entry_polls >= 3:
+            return SimpleNamespace(cx=1285, cy=976)
+        return None
+
+
+class StoryThresholdGapTests(unittest.TestCase):
+    def test_title_between_082_and_088_waits_for_entry(self):
+        dev = StoryThresholdGapDev()
+        with patch.object(main_story, "ensure_home", return_value=True), \
+             patch.object(main_story, "is_connecting", return_value=False), \
+             patch.object(main_story, "is_home", side_effect=lambda d: d.home), \
+             patch.object(main_story.time, "sleep"):
+            self.assertTrue(main_story.enter_story_page(dev))
+        self.assertEqual(dev.story_taps, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

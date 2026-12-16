@@ -114,8 +114,11 @@ def enter_story_page(dev: Device) -> bool:
             return True
         entry = dev.find("btn_mainstory_entry", 0.85)
         if entry is None:
+            # 和下面 _wait_exists(title_adventure) 统一用 0.82。
+            # 0.88 会让 0.82~0.88 的标题分数落到 else 分支、三轮空转后判失败
+            # （ruins.py 12-16 08:33 就是这么挂的，两处写法一样）。
             on_adventure = (dev.matcher.has("title_adventure")
-                            and dev.exists("title_adventure", 0.88))
+                            and dev.exists("title_adventure", 0.82))
             if is_home(dev) and not on_adventure:
                 dev.log.info(f"  仍在主页，重新点[冒险]（第 {attempt + 1} 次）")
                 if not dev.tap_img("tab_adventure", timeout=8, threshold=0.75,
@@ -134,6 +137,10 @@ def enter_story_page(dev: Device) -> bool:
                         continue
                     dev.dump("story_adventure_unknown")
                     raise NotFound("已离开主页但无法确认冒险页，停止盲返回/盲点入口")
+                # 标题出来了不代表 MAIN STORY 入口已渲染，等到它出现再往下走
+                if not _wait_exists(dev, "btn_mainstory_entry", 8):
+                    dev.dump("story_entry_missing")
+                    raise NotFound("冒险页已确认但 MAIN STORY 入口未出现，停止后续选关")
             continue
 
         dev.log.info(f"  找到 MAIN STORY @({entry.cx},{entry.cy})，进入主线")
@@ -149,7 +156,10 @@ def enter_story_page(dev: Device) -> bool:
                 return True
             time.sleep(0.3)
         dev.log.warning("  点了 MAIN STORY 但未确认主线标题，下一轮先识别当前页")
-    return dev.exists("title_mainstory", 0.82)
+    ok = dev.exists("title_mainstory", 0.82)
+    if not ok:
+        dev.dump("story_enter_failed")
+    return ok
 
 
 def set_difficulty(dev: Device, diff: str) -> bool:

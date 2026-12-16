@@ -139,8 +139,12 @@ def enter_relic_page(dev: Device) -> bool:
             return True
         entry = dev.find("btn_relic_entry", 0.85)
         if entry is None:
+            # 必须和下面 _wait_exists(title_adventure) 用同一个阈值。
+            # 以前这里写 0.88、_wait_exists 写 0.82：分数落在 0.82~0.88 时
+            # on_adventure 判 False，走 else 分支，看到标题就 continue，
+            # 三轮 1 秒内烧完 → "没能进入遗迹选择页"（12-16 08:33 那次）。
             on_adventure = (dev.matcher.has("title_adventure")
-                            and dev.exists("title_adventure", 0.88))
+                            and dev.exists("title_adventure", 0.82))
             if is_home(dev) and not on_adventure:
                 dev.log.info(f"  仍在主页，重新点[冒险]（第 {attempt + 1} 次）")
                 if not dev.tap_img("tab_adventure", timeout=8, threshold=0.75,
@@ -156,6 +160,12 @@ def enter_relic_page(dev: Device) -> bool:
                         continue
                     dev.dump("relic_adventure_unknown")
                     raise NotFound("已离开主页但无法确认冒险页，停止盲返回/盲点入口")
+                # 标题出来了不等于入口已经渲染。这里以前直接 continue，
+                # 下一轮入口还没出来就再 continue，三轮烧完直接判失败。
+                # 等到入口出现（最多 8 秒），超时就留现场并明确报错。
+                if not _wait_exists(dev, "btn_relic_entry", 8):
+                    dev.dump("relic_entry_missing")
+                    raise NotFound("冒险页已确认但遗迹入口未出现，停止后续选卡")
             continue
 
         dev.log.info(f"  找到遗迹入口 @({entry.cx},{entry.cy})，进入遗迹")
@@ -171,7 +181,12 @@ def enter_relic_page(dev: Device) -> bool:
                 return True
             time.sleep(0.3)
         dev.log.warning("  点了遗迹入口但未确认遗迹页，下一轮先识别当前页")
-    return dev.exists("title_relic", 0.82) or dev.exists("card_relic_crystal", 0.82)
+    ok = dev.exists("title_relic", 0.82) or dev.exists("card_relic_crystal", 0.82)
+    if not ok:
+        # 这条失败路径原来没有任何现场，日志只有一行「没能进入遗迹选择页」，
+        # 查了半天只能猜是哪个模板分数掉了。下次失败直接留帧。
+        dev.dump("relic_enter_failed")
+    return ok
 
 
 def pick_subitems(dev: Device, tpls: dict[str, str], wanted: list[str], label: str):
