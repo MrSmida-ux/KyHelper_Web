@@ -25,6 +25,7 @@ import time
 
 from core.device import Device, NotFound, Skipped
 from core.flows import ensure_home
+from core.shadow import protocol_mark, protocol_reply
 
 # ---------------------------------------------------------------- 模板
 TAB_PALADIN = "tab_paladin"      # 主页底部「圣骑士」
@@ -189,6 +190,7 @@ def _send_candy(dev: Device, m, character: int = 1) -> bool:
         return False
 
     dev.count_attempt(name="gift")
+    gift_mark = protocol_mark()
     dev.tap(ok.cx, ok.cy,
             attempt_id=dev.attempt_id("paladin_gift_confirm", character),
             safety="consume", event="paladin_gift_confirm", target=ok.name)
@@ -216,6 +218,23 @@ def _send_candy(dev: Device, m, character: int = 1) -> bool:
     while time.time() < deadline:
         dev.check_cancel()
         if _find(dev, CANDY, GIFT_BOX, 0.86) is not None:
+            # 协议只读核对：真正送礼的回执是 M2C_GiftHeroFeel（或 AutoGiftHero），
+            # Result=Success 才算送成功；协议流不可用时退回模板成功。
+            rec, res = protocol_reply(gift_mark, "paladin_gift")
+            if rec is not None:
+                ev = res.get("evidence") or {}
+                name = ev.get("result_name")
+                if res.get("success") is False:
+                    dev.log.warning(f"  协议回执 {rec.get('type')}={name}，送礼失败")
+                    return False
+                if res.get("success") is True:
+                    dev.log.info(
+                        f"  协议回执 {rec.get('type')}=Success：羁绊 {ev.get('old_gp')}→{ev.get('gp')}，"
+                        f"道具 {ev.get('item_setting_id')}×{ev.get('item_num')}")
+                else:
+                    dev.log.info(f"  协议回执 {rec.get('type')} 无结果枚举，按模板确认送礼成功")
+            else:
+                dev.log.info("  未收到送礼协议回执，按模板确认送礼成功")
             return True
         time.sleep(0.4)
     dev.count_unknown(name="gift")

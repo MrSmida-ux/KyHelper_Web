@@ -40,6 +40,7 @@ import numpy as np
 from core import recipe
 from core.device import Device, NotFound, Skipped
 from core.flows import ensure_home
+from core.shadow import protocol_mark, protocol_reply, protocol_wait
 
 # ---------------------------------------------------------------- 选项
 MODE_OPTION = {
@@ -443,8 +444,16 @@ def _enter_first_door(dev: Device, rerolls: int, difficulty: str, floor: int) ->
                 continue
             king = _door_king(dev)
             dev.log.info(f"  第{i+1}扇门=[{_label(king)}]（任意）→ 确定")
+            area_mark = protocol_mark()
             dev.tap(ok.cx, ok.cy)
             dev.wait_stable(timeout=2.5)
+            rec, res = protocol_wait(area_mark, "maze_area_select", timeout=2.0)
+            if rec is not None:
+                pname = (res.get("evidence") or {}).get("result_name") or "?"
+                if res.get("success") is False:
+                    dev.log.warning(f"  协议回执 M2C_SkyTowerAreaSelect={pname}，未进入本层")
+                    continue
+                dev.log.info(f"  协议回执 M2C_SkyTowerAreaSelect={pname}，确认进入本层")
             return True
         dev.log.warning("  三扇门都点不开，重刷")
         if not reroll_gate(dev, difficulty, floor):
@@ -506,8 +515,17 @@ def find_target_gate(dev: Device, target: str, rerolls: int,
             if m is not None:
                 dev.log.info(f"  第{i+1}扇门=[{KING_LABEL[target]}] ({m.score:.3f})")
                 # 点确定进入
+                area_mark = protocol_mark()
                 dev.tap(ok.cx, ok.cy)
                 dev.wait_stable(timeout=2.5)
+                rec, res = protocol_wait(area_mark, "maze_area_select", timeout=2.0)
+                if rec is not None:
+                    pname = (res.get("evidence") or {}).get("result_name") or "?"
+                    if res.get("success") is False:
+                        dev.log.warning(f"  协议回执 M2C_SkyTowerAreaSelect={pname}，未进入本层")
+                        found_idx = None
+                        break
+                    dev.log.info(f"  协议回执 M2C_SkyTowerAreaSelect={pname}，确认进入本层")
                 found_idx = i
                 break
             king = _door_king(dev)            # 认一下是哪个王，只为了日志和比对
@@ -591,6 +609,47 @@ ROOM_SCALES = tuple(round(0.85 + 0.05 * i, 2) for i in range(7))   # 0.85 ~ 1.15
 BOSS_SCALES = tuple(round(0.75 + 0.05 * i, 2) for i in range(11))  # 0.75 ~ 1.25
 
 
+_SCALED_TPL_CACHE: dict[tuple[str, float], np.ndarray] = {}
+_GRAY_CACHE: dict[str, object] = {"seq": None, "gray": None, "small": None, "ds": 1}
+
+
+def _scaled_tpl(name: str, s: float):
+    """按缩放比例缓存灰度模板（每种模板×尺度只 resize 一次，别每次扫描都重算）。"""
+    key = (name, round(float(s), 4))
+    t = _SCALED_TPL_CACHE.get(key)
+    if t is None:
+        t0 = _tpl_gray(name)
+        if t0 is None:
+            return None
+        t = t0 if abs(s - 1.0) < 1e-6 else cv2.resize(
+            t0, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
+        _SCALED_TPL_CACHE[key] = t
+    return t
+
+
+def _screen_gray_pair(dev: Device):
+    """当前帧的（全分辨率灰度，半分辨率灰度，降采样倍数）。
+
+    同一帧里 scan_rooms 要连做 5 次多尺度匹配；按 cap.seq 缓存灰度/降采样图，
+    避免每张模板都重新 cvtColor + resize 一遍整屏。
+    """
+    seq = getattr(getattr(dev, "cap", None), "seq", None)
+    if (seq is not None and _GRAY_CACHE.get("seq") == seq
+            and _GRAY_CACHE.get("small") is not None):
+        return _GRAY_CACHE["gray"], _GRAY_CACHE["small"], _GRAY_CACHE["ds"]
+    img = dev.screen()
+    g = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+    h, w = g.shape[:2]
+    ds = 2 if (w >= 900 and h >= 600) else 1
+    if ds > 1:
+        small = cv2.resize(g, (w // ds, h // ds), interpolation=cv2.INTER_AREA)
+    else:
+        small = g
+    if seq is not None:
+        _GRAY_CACHE.update(seq=seq, gray=g, small=small, ds=ds)
+    return g, small, ds
+
+
 def _match_all(dev: Device, name: str, th: float, per: int = 6,
                scales: tuple[float, ...] | None = None,
                quiet: bool = True) -> list[tuple[float, float, int, int]]:
@@ -599,30 +658,72 @@ def _match_all(dev: Device, name: str, th: float, per: int = 6,
     房间卡片的大小会随本层房间数变（5 间那层比 6 间画得大约 25%），单尺度匹配
     经常整层认不出来（实测 maze_boss_room 在 5 间那层全图最高只有 0.6，
     缩到 0.8 才有 0.78），所以必须逐尺度扫。
+
+    性能（2026-12-26）：旧实现每个尺度都在 2560×1440 全图上 matchTemplate，
+    5 张模板×7~11 个尺度 = 39 次全图匹配 → 一次房间扫描 13~17 秒（整轮基线的
+    ~30%）。现在改为「半分辨率粗搜 → 回全分辨率小块复核」：
+      · 粗搜只用来挑候选位置，门槛放宽到 th-0.10，每尺度仍取前 per 个峰；
+      · 复核用原尺寸模板在候选周围的小 ROI 上算全分辨率分数，
+        判定门槛 th、去重规则（70px）和旧实现完全一致；
+      · 最终分数都是全分辨率分数，识别结果不会因为降采样而变松/变严。
     """
-    g = cv2.cvtColor(dev.screen(), cv2.COLOR_BGR2GRAY)
     t0 = _tpl_gray(name)
     if t0 is None:
         return []
-    hits: list[tuple[float, float, int, int]] = []
-    for s in (scales or ROOM_SCALES):
-        t = t0 if abs(s - 1.0) < 1e-6 else cv2.resize(
-            t0, None, fx=s, fy=s, interpolation=cv2.INTER_AREA)
-        if t.shape[0] > g.shape[0] or t.shape[1] > g.shape[1]:
+    g, g_small, ds = _screen_gray_pair(dev)
+    h, w = g.shape[:2]
+    small_h, small_w = g_small.shape[:2]
+    sx, sy = w / float(small_w), h / float(small_h)
+    pre_th = max(0.35, th - 0.10)
+    cands: list[tuple[float, float, float, float]] = []
+    for s in tuple(scales or ROOM_SCALES):
+        t = _scaled_tpl(name, s)
+        if t is None or t.shape[0] > h or t.shape[1] > w:
             continue
-        r = cv2.matchTemplate(g, t, cv2.TM_CCOEFF_NORMED)
+        ts = t if ds == 1 else cv2.resize(
+            t, None, fx=1.0 / ds, fy=1.0 / ds, interpolation=cv2.INTER_AREA)
+        if (ts.shape[0] < 4 or ts.shape[1] < 4
+                or ts.shape[0] > small_h or ts.shape[1] > small_w):
+            continue
+        r = cv2.matchTemplate(g_small, ts, cv2.TM_CCOEFF_NORMED)
         rr = r.copy()
         for _ in range(per):
             _, mx, _, ml = cv2.minMaxLoc(rr)
-            if mx < th:
+            if mx < pre_th:
                 break
-            hits.append((float(mx), float(s), ml[0] + t.shape[1] // 2, ml[1] + t.shape[0] // 2))
-            cv2.circle(rr, ml, int(max(t.shape) * 0.55), 0, -1)
+            cx = (ml[0] + ts.shape[1] / 2.0) * sx
+            cy = (ml[1] + ts.shape[0] / 2.0) * sy
+            cands.append((float(mx), float(s), cx, cy))
+            cv2.circle(rr, ml, int(max(ts.shape) * 0.55), 0, -1)
+    hits: list[tuple[float, float, int, int]] = []
+    checked: list[tuple[float, float, float]] = []
+    for _pre, s, cx, cy in sorted(cands, reverse=True):
+        if any(abs(s - cs) < 1e-6 and abs(cx - qx) < 6 and abs(cy - qy) < 6
+               for cs, qx, qy in checked):
+            continue
+        checked.append((s, cx, cy))
+        t = _scaled_tpl(name, s)
+        th_, tw_ = t.shape[:2]
+        pad = max(8, int(round(max(th_, tw_) * 0.05)))
+        x1 = int(round(cx - tw_ / 2.0)) - pad
+        y1 = int(round(cy - th_ / 2.0)) - pad
+        rx1, ry1 = max(0, x1), max(0, y1)
+        rx2 = min(w, x1 + tw_ + 2 * pad)
+        ry2 = min(h, y1 + th_ + 2 * pad)
+        roi = g[ry1:ry2, rx1:rx2]
+        if roi.shape[0] < th_ or roi.shape[1] < tw_:
+            continue
+        res = cv2.matchTemplate(roi, t, cv2.TM_CCOEFF_NORMED)
+        _, mx, _, ml = cv2.minMaxLoc(res)
+        if mx < th:
+            continue
+        hits.append((float(mx), float(s),
+                     rx1 + ml[0] + tw_ // 2, ry1 + ml[1] + th_ // 2))
     hits.sort(reverse=True)
     out: list[tuple[float, float, int, int]] = []
-    for h in hits:
-        if all(abs(h[2] - o[2]) > 70 or abs(h[3] - o[3]) > 70 for o in out):
-            out.append(h)
+    for hh in hits:
+        if all(abs(hh[2] - o[2]) > 70 or abs(hh[3] - o[3]) > 70 for o in out):
+            out.append(hh)
     return out
 
 
@@ -855,7 +956,17 @@ def _pick_buff(dev: Device, buff_type: str) -> None:
         else:
             pick = (buff_type, 346, 0.0)
             dev.log.warning("  加护页没认出选项，按第一行的位置点")
+    buff_mark = protocol_mark()
     _tap(dev, 825, pick[1], settle=1.2)
+    rec, res = protocol_wait(buff_mark, "maze_reward_select", timeout=2.0)
+    if rec is not None:
+        pname = (res.get("evidence") or {}).get("result_name") or "?"
+        if res.get("success") is False:
+            dev.log.warning(f"  协议回执 M2C_SkyTowerRewardSelect={pname}，加护未选上")
+        else:
+            dev.log.info(f"  协议回执 M2C_SkyTowerRewardSelect={pname}，确认加护生效")
+    else:
+        dev.log.info("  未收到 M2C_SkyTowerRewardSelect 协议回执，按模板继续")
     dev.log.info(f"  加护选[{pick[0]}] y={pick[1]}")
     _tap_ok_until_gone(dev, "maze_jiahu_title")
 
@@ -958,10 +1069,27 @@ def _battle_from_prep(dev: Device, buff_type: str, do_partner: bool = False) -> 
     # 有扫荡券就别打 —— 房间卡带 SKIP OK 时按钮是亮的，扫完直接出礼物/结算
     if _sweep_available(dev):
         dev.log.info("  扫荡券可用 → 直接扫荡（跳过战斗）")
+        sweep_mark = protocol_mark()
         _tap(dev, 2055, 1028, settle=1.6)
         # 能扫的房间 1~2 秒就出礼物/结算页；button 是灰的（这间没有 SKIP OK）
         # 时点了完全没反应，别在这儿干等，赶紧改走挑战
         st = _wait_room_done(dev, timeout=5.0)
+        rec, res = protocol_wait(sweep_mark, "maze_skip", timeout=1.2)
+        if rec is not None:
+            ev = res.get("evidence") or {}
+            pname = ev.get("result_name") or "?"
+            if res.get("success") is False:
+                dev.log.warning(f"  协议回执 M2C_SkipSkyTowerBattle={pname}，没扫成")
+            else:
+                dev.log.info(f"  协议回执 M2C_SkipSkyTowerBattle={pname}，已确认")
+            # 服务器已明确 Success：即使结算画面慢，也绝不再改走挑战（防重复消耗）
+            if res.get("success") is True and st is None:
+                dev.log.warning("  扫荡协议已成功但结算画面未出，继续等结算，不再点挑战")
+                st = _wait_room_done(dev, timeout=15.0)
+                if st is None:
+                    dev.log.warning("  等了 15 秒仍没认出结算画面，按协议成功结束本房")
+                    settle_after_battle(dev, buff_type, do_partner=do_partner)
+                    return True
         if st is not None:
             dev.log.info(f"  扫荡完成: {st}")
             settle_after_battle(dev, buff_type, do_partner=do_partner)
@@ -970,6 +1098,7 @@ def _battle_from_prep(dev: Device, buff_type: str, do_partner: bool = False) -> 
         dev.log.warning("  点了扫荡没反应（按钮是灰的），改走挑战")
     # 灰的 → 挑战 → 编队挑战。每一步都确认真的走了，被吞掉就重点一次
     st = None
+    start_mark = None
     for attempt in range(1, 4):
         if not _tap_challenge(dev):
             dev.log.warning(f"  点[挑战]后还停在准备页，重试 {attempt}/3")
@@ -977,7 +1106,15 @@ def _battle_from_prep(dev: Device, buff_type: str, do_partner: bool = False) -> 
             time.sleep(0.5)
             continue
         time.sleep(0.8)
+        start_mark = protocol_mark()
         _tap(dev, 2205, 1067, settle=2.5)
+        rec, res = protocol_wait(start_mark, "maze_battle_start", timeout=1.5)
+        if rec is not None:
+            pname = (res.get("evidence") or {}).get("result_name") or "?"
+            if res.get("success") is False:
+                dev.log.warning(f"  协议回执 M2C_CreateSkyTowerBattle={pname}，开战失败")
+            else:
+                dev.log.info(f"  协议回执 M2C_CreateSkyTowerBattle={pname}，确认开战")
         # 轮询战斗结束（时长不固定，靠结算页判断）
         st = _wait_room_done(dev, BATTLE_TIMEOUT, ignore_close_for=5.0)
         if st != "prep":
@@ -987,6 +1124,13 @@ def _battle_from_prep(dev: Device, buff_type: str, do_partner: bool = False) -> 
         dev.dump("maze_room_battle_timeout")
         dev.log.warning("  房间战斗没能开始 / 一直没结束")
         return False
+    if start_mark is not None:
+        rec, res = protocol_wait(start_mark, "maze_battle_verify", timeout=2.0)
+        if rec is not None:
+            ev = res.get("evidence") or {}
+            dev.log.info(f"  协议回执 M2C_VerifySkyTowerBattle={ev.get('result_name') or '?'}")
+        else:
+            dev.log.info("  未收到 M2C_VerifySkyTowerBattle 协议回执，按模板结算")
     dev.log.info(f"  战斗结算: {st}")
     settle_after_battle(dev, buff_type, do_partner=do_partner)
     return True

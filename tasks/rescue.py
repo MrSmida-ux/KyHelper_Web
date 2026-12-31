@@ -11,10 +11,23 @@ from __future__ import annotations
 import time
 
 import cv2
+import numpy as np
 
 from core.counts import CountSpec
 from core.device import Device, NotFound, Skipped
-from core.flows import cancel_ap_refill, dismiss_ads, ensure_home, is_home
+from core.flows import (cancel_ap_refill, dismiss_ads, ensure_home, is_connecting,
+                        is_home, wait_connecting)
+from core.shadow import active_stream, protocol_mark, protocol_reply
+
+
+def _proto_mark():
+    """动作前记下协议流游标；旁路没启用/断开时返回 (None, -1)。"""
+    return protocol_mark()
+
+
+def _proto_reply(mark, action: str):
+    """在动作之后收到的下行帧里找该动作的回执（只读，永不发帧）。"""
+    return protocol_reply(mark, action)
 
 # ---------------------------------------------------------------- 选项
 # 属性顺序跟游戏里一致：左列 火水风，右列 圣魔想
@@ -258,6 +271,30 @@ def wait_auto_round(dev: Device, limit: float) -> str:
 
 
 # ---------------------------------------------------------------- 筛选
+def _panel_opened(dev: Device, before_img, tries: int = 2) -> bool:
+    """确认筛选面板真的打开了：面板会整屏压暗/弹出，画面签名跟打开前差异很大。
+
+    2026-12-26 07:22 的事故：点 [筛选] 没生效（或被转场/最小化吞掉），后面的
+    固定坐标全点到救援清单的行上，误开了一场救援战，又卡在「挑战结果」模态里，
+    整个任务直接失败。这里改成：点完先比对「开面板前」的画面签名，差异太小
+    就再点一次 [筛选]；两次都没变化就返回 False（调用方抛错停手），
+    绝不往清单上盲点坐标。
+    """
+    base = Device._signature(before_img)
+    for _ in range(max(1, tries)):
+        dev.wait_stable(timeout=4)
+        cur = Device._signature(dev.screen(True))
+        changed = float((np.abs(cur - base) > 8.0).mean())
+        if changed >= 0.10:
+            return True
+        dev.log.warning("  [筛选] 点完画面没变化，可能被转场吞了，再试一次")
+        m = dev.find("btn_rescue_filter", 0.88)
+        if m is None:
+            break
+        dev.tap(m.cx, m.cy)
+    return False
+
+
 def apply_filter(dev: Device, elements: list[str], diffs: list[str],
                  commit: bool = True) -> bool:
     """按属性/难度筛选清单。返回 False 表示这次不需要筛（全选了）。
@@ -270,9 +307,17 @@ def apply_filter(dev: Device, elements: list[str], diffs: list[str],
         dev.log.info("  属性/难度都是全选，不筛选，直接取列表第一个")
         return False
 
+    before = dev.screen(True)
     if not dev.tap_img("btn_rescue_filter", timeout=8):
         raise NotFound("救援清单右上角没找到[筛选]")
-    dev.wait_stable(timeout=4)
+    if not _panel_opened(dev, before):
+        shot = ""
+        try:
+            shot = dev.dump("rescue_filter_not_open")
+        except Exception:
+            pass
+        raise NotFound("点了[筛选]但筛选面板没有打开（不盲点坐标）"
+                       + (f"（现场：{shot}）" if shot else ""))
 
     # 重置 = 全恢复成「全选」。不清这一下的话，上一次跑完留下的筛选会叠加进来。
     dev.tap(*_xy(dev, FLT_RESET))
@@ -286,19 +331,28 @@ def apply_filter(dev: Device, elements: list[str], diffs: list[str],
         for d in diffs:
             dev.tap(*_xy(dev, FLT_DIFF[d]))
             time.sleep(0.6)          # 原来是 0.35，连点容易被吞
-        # 回读勾没勾上：被吞的那一下马上补一次，不靠运气
+        # 回读勾没勾上：被吞的那一下马上补一次，不靠运气。
+        # 12-26 实况：难度按钮选中态只是绿色描边+绿色文字，整块绿像素占比只有
+        # 几个百分点；旧门槛 0.15 永远判成「没选中」，于是已经选中的 Lunatic
+        # 被连点 3 次（日志 x=954,y=865 三连击）。门槛降到 0.03，并在补点时打印
+        # 实际绿占比方便下次校准。
         for d in ALL_DIFFS:
             want = d in diffs
             x, y = _xy(dev, FLT_DIFF[d])
             k = dev.screen().shape[1] / REF_W
             box = (int(x - 140 * k), int(y - 45 * k),
                    int(x + 140 * k), int(y + 45 * k))
-            for _ in range(2):
+            for attempt in range(2):
                 dev.screen(True)     # 必须取新帧：勾选动画那零点几秒的状态不算数
-                if (_green_ratio(dev, box) > 0.15) == want:
+                ratio = _green_ratio(dev, box)
+                if (ratio > 0.03) == want:
                     break
+                dev.log.info(f"  难度[{DIFF_LABEL[d]}]回读绿占比 {ratio:.3f} 与期望"
+                             f"{'选中' if want else '未选'}不符，补点一次")
                 dev.tap(x, y)
                 time.sleep(0.7)
+            else:
+                dev.log.warning(f"  难度 [{DIFF_LABEL[d]}] 补点后绿占比仍与期望不符")
         dev.log.info("  难度勾选：" + "、".join(DIFF_LABEL[d] for d in diffs))
 
     if need_elem:
@@ -325,6 +379,19 @@ def apply_filter(dev: Device, elements: list[str], diffs: list[str],
     if commit:
         dev.tap(*_xy(dev, FLT_OK))
         dev.wait_stable(timeout=6)
+        # 确定后应该回到救援清单。确认不到就抛错停手，别在别的页面继续盲点
+        # （07:22 就是因为没确认，一路点到误入战斗）。
+        deadline = time.time() + 4
+        while time.time() < deadline:
+            dev.check_cancel()
+            if on_rescue_list(dev):
+                return True
+            time.sleep(0.25)
+        if is_connecting(dev):
+            wait_connecting(dev, timeout=30)
+            if on_rescue_list(dev):
+                return True
+        raise NotFound("筛选[确定]后没回到救援清单")
     return True
 
 
@@ -446,14 +513,33 @@ def fight(dev: Device, rounds: int = 1, attempt_id: str = "") -> str:
     速度很重要：救援战是抢的，编队页多磨蹭两秒，BOSS 就可能被别人打死了。
     所以这里不再等「画面稳定」，找到[挑战]就立刻点。
     """
+    challenge_mark = _proto_mark()
     if not dev.tap_img("btn_challenge", timeout=10, threshold=0.88,
                        attempt_id=attempt_id, safety="consume", event="rescue_challenge"):
         raise NotFound("编队页没找到[挑战]")
 
     t0 = time.time()
     started = False
+    proto_checked = False
     while time.time() - t0 < 6:
         dev.check_cancel()
+        if not proto_checked:
+            # 发起走 C2M_CreateRaid → M2C_CreateRaid；援助挑战走 C2M_UpdateRaid →
+            # M2C_UpdateRaid。协议明确说失败就别再猜模板，直接按原因停手。
+            for action in ("raid_start", "raid_update"):
+                rec, res = _proto_reply(challenge_mark, action)
+                if rec is None:
+                    continue
+                proto_checked = True
+                if res.get("success") is False:
+                    name = (res.get("evidence") or {}).get("result_name") or "失败"
+                    cancel_ap_refill(dev)
+                    dismiss_ads(dev)
+                    dev.log.warning(f"  协议回执 {rec.get('type')}={name}，挑战未开始")
+                    raise Skipped(f"协议回执 {rec.get('type')}={name}，挑战未开始")
+                if res.get("success") is True:
+                    dev.log.info(f"  协议回执 {rec.get('type')}=Success，确认已开战")
+                break
         if _boss_dead(dev):
             dev.notify("这场救援战的 BOSS 已经被讨伐了，参加不了，换一场")
             raise Skipped("BOSS 已被讨伐")
@@ -482,7 +568,7 @@ def fight(dev: Device, rounds: int = 1, attempt_id: str = "") -> str:
         return wait_auto_round(dev, limit)
 
     dev.log.info("  已进入战斗，等结算（最多 170 秒）")
-    why = wait_result(dev, 170)
+    why = wait_result(dev, 170, challenge_mark)
     if why == "dead":
         dev.notify("BOSS 已经被别人打完了，这场没打成，先跳过")
         raise Skipped("BOSS 已被讨伐")
@@ -494,7 +580,7 @@ def fight(dev: Device, rounds: int = 1, attempt_id: str = "") -> str:
     return "result"
 
 
-def wait_result(dev: Device, limit: float = 170) -> str:
+def wait_result(dev: Device, limit: float = 170, proto_mark=None) -> str:
     """等「挑战结果」，返回 ok / dead / home 三种结局。
 
     援助别人的战有特殊情况：刚点完挑战，BOSS 正好被别的玩家打死，游戏会直接
@@ -502,8 +588,34 @@ def wait_result(dev: Device, limit: float = 170) -> str:
     是白跑一趟。所以既要认结算页，也要认这两个出口，不能傻等到超时。
     """
     deadline = time.time() + limit
+    proto_end_logged = False
     while time.time() < deadline:
         dev.check_cancel()
+        if not proto_end_logged and proto_mark:
+            # 协议下行先确认「这局已经结算」：M2C_RaidEnd 是权威结束帧（带贡献/
+            # 奖励数/排名），没有它时再看 M2C_UpdateRaid.battleEnd。只用于确认与
+            # 记录，不替代定位「下一步」按钮的模板。
+            rec, res = _proto_reply(proto_mark, "raid_reward")
+            if rec is not None:
+                rb = res.get("readback") or {}
+                dev.log.info(
+                    "  协议回执 M2C_RaidEnd：贡献 %s / 奖励 %s 件 / 排名 %s / 返 BP %s"
+                    % (rb.get("contribution"), rb.get("reward_count"),
+                       rb.get("ranking"), rb.get("return_bp")))
+                proto_end_logged = True
+            else:
+                try:
+                    s_cur = active_stream()
+                    rows = s_cur.history(since_seq=proto_mark[1], limit=500) if s_cur else []
+                except Exception:  # noqa: BLE001
+                    rows = []
+                for r in rows:
+                    if (r.get("kind") == "down" and r.get("ok")
+                            and r.get("type") == "M2C_UpdateRaid"
+                            and (r.get("value") or {}).get("battleEnd")):
+                        dev.log.info("  协议回执 M2C_UpdateRaid.battleEnd=True，确认已结算")
+                        proto_end_logged = True
+                        break
         if dev.matcher.has("title_result") and dev.exists("title_result", 0.85):
             return "ok"
         if _boss_dead(dev):
@@ -526,9 +638,42 @@ def collect_reward(dev: Device) -> None:
     不认，卡死后一路连锁失败。现在点完必须**回读 title_reward 确认面板真消失**，
     没消失就按最新找到的位置再点，最多 3 次。
     """
-    if not dev.tap_img("btn_next_step", timeout=10):
+    # 12-26 实跑：点完挑战刚出结算页就点[下一步]，游戏没吃掉那一下（按钮在入场
+    # 动画里/首击被吞），旧代码点一次就死等 20s 然后整场失败。这里改成点完回读，
+    # 只要画面还停在[挑战结果]就重试，最多 3 次；已切走则只多等一会儿不再补点。
+    m = dev.find("btn_next_step", 0.85)
+    if m is None:
         raise NotFound("结算页没找到[下一步]")
-    dev.wait("title_reward", timeout=20)
+    reached = False
+    for attempt in range(3):
+        dev.log.info(f"  → 点击 [btn_next_step] @({m.cx},{m.cy})"
+                     + (f"（第{attempt + 1}次）" if attempt else ""))
+        dev.tap_match(m)
+        try:
+            dev.wait("title_reward", timeout=8 if attempt < 2 else 14)
+            reached = True
+            break
+        except NotFound:
+            if dev.exists("title_reward", 0.85):
+                reached = True
+                break
+            if attempt == 2:
+                break
+            still_result = (not dev.matcher.has("title_result")
+                            or dev.exists("title_result", 0.85))
+            if not still_result:
+                # 已经离开结算页，可能只是报酬面板还没识别到，再等一会
+                dev.wait("title_reward", timeout=14)
+                reached = True
+                break
+            dev.log.warning("  [下一步] 点了没反应（仍在挑战结果页），重试")
+            dev.wait_stable(timeout=1.0)
+            m = dev.find("btn_next_step", 0.85)
+            if m is None:
+                raise NotFound("重试时结算页没找到[下一步]")
+    if not reached:
+        dev.dump("next_step_fail")
+        raise NotFound("点了 3 次[下一步]仍停在挑战结果页")
     if dev.tap_img("btn_release", timeout=10):
         dev.wait_stable(timeout=4)
 
@@ -609,10 +754,22 @@ def join_fast(dev: Device, m) -> bool:
 
     中间不做 wait_stable：救援战是抢的，多等两秒 BOSS 就没了。
     """
+    mark = _proto_mark()
     dev.tap(m.cx, m.cy)
     deadline = time.time() + 8
+    proto_ok = False
     while time.time() < deadline:
         dev.check_cancel()
+        if not proto_ok:
+            rec, res = _proto_reply(mark, "raid_join")
+            if rec is not None:
+                if res.get("success") is False:
+                    name = (res.get("evidence") or {}).get("result_name")
+                    dev.log.warning(f"  协议回执 M2C_JoinRaid={name}，这次没参加上")
+                    return False
+                if res.get("success") is True:
+                    proto_ok = True
+                    dev.log.info("  协议回执 M2C_JoinRaid=Success，确认已参加，等编队页")
         if dev.exists("btn_challenge", 0.88):
             return True
         if _boss_dead(dev):
@@ -627,7 +784,30 @@ def enter_rescue_list(dev: Device) -> None:
         raise NotFound("回不到主页，可能卡在某个弹窗里")
     if not dev.tap_img("icon_rescue", timeout=10):
         raise NotFound("主页没找到[救援战]")
-    dev.wait_stable(timeout=8)
+    # 点完要确认真的到了救援清单（右上角 [筛选]/[刷新] 在）。
+    # 12-26 07:23 那次点了图标但没进清单（前一步刚被最小化/转场吞掉），
+    # 后面直接去点清单里的 [筛选] 只能等到超时 → 任务白失败。
+    for attempt in range(2):
+        deadline = time.time() + (6 if attempt == 0 else 5)
+        while time.time() < deadline:
+            dev.check_cancel()
+            if is_connecting(dev):
+                wait_connecting(dev, timeout=30)
+                continue
+            if on_rescue_list(dev):
+                return
+            time.sleep(0.3)
+        if attempt == 0:
+            dev.log.warning("  点了[救援战]但没看到救援清单，再点一次")
+            m = dev.find("icon_rescue", 0.88)
+            if m is not None:
+                dev.tap(m.cx, m.cy)
+    shot = ""
+    try:
+        shot = dev.dump("rescue_list_not_entered")
+    except Exception:
+        pass
+    raise NotFound("点了[救援战]但没进入救援清单" + (f"（现场：{shot}）" if shot else ""))
 
 
 # ---------------------------------------------------------------- 任务

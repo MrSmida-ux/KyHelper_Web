@@ -10,12 +10,15 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import time
 from typing import Callable
 
 from core.device import Cancelled, Device, NotFound, Skipped
 from core.flows import close_popups, dismiss_ads, ensure_home, enter_tokuten  # noqa: F401  （外部还会用到）
+from core.shadow import protocol_mark, protocol_reply
 from .dispatch import DISPATCH_NEEDS, job_dispatch
 from .market import MARKET_NEEDS, job_market_free
+from .mail import MAIL_NEEDS, SKIP_COUPON_OPTION, job_mail
 from .paladin import NEEDS as PALADIN_NEEDS, job_paladin_gift
 from .rescue import (
     AID_NEEDS, DIFF_OPTION, ELEMENT_OPTION, JOIN_TIMEOUT_OPTION, ROUND_OPTION,
@@ -35,6 +38,7 @@ from .labyrinth import (
     MODE_OPTION as MAZE_MODE_OPTION,
     RETRY_OPTION as MAZE_RETRY_OPTION, job_labyrinth,
 )
+from .login import job_login_bonus, login_needs
 from .summon import NEEDS as SUMMON_NEEDS, job_free_summon
 from .task_reward import NEEDS as TASK_REWARD_NEEDS, job_task_reward
 from .yicezhan import COUNT_OPTION as YICE_COUNT_OPTION, NEEDS as YICE_NEEDS, job_yice
@@ -147,23 +151,55 @@ def job_stamina(dev: Device) -> None:
         return
 
     dev.count_attempt(name="stamina")
+    claim_mark = protocol_mark()
     dev.tap_img("btn_claim_all", timeout=4, threshold=0.82,
                 attempt_id=dev.attempt_id("stamina_claim", "once"),
                 safety="consume", event="stamina_claim_all")
 
-    # 领到了会弹「AP回复 / 已回复AP」；都领过则什么都不弹。
-    # 没看到提示不能直接断言“已领取”，只记录为未出现回复弹窗，最终由
-    # 领取页关闭和按钮状态辅助判断。
+    # 领到了会弹「AP回复 / 已回复AP」；都领过则什么都不弹。协议只读旁听
+    # M2C_GetActivityDailyAp / M2C_FreeApRecovery / M2C_ApRecovery：
+    # Success 才算领取成功；AlreadyGet/AlreadyRecovery/ApMax 属于今天已领；
+    # 协议流不可用时退回原来的弹窗提示判断。
+    proto_rec = None
+    proto_res = None
+    dlg_seen = False
     recovered = False
-    try:
-        dev.wait("dlg_ap_recovered", timeout=5)
-        dev.log.info("  ✓ AP 回复成功")
+    deadline = time.time() + 6
+    while time.time() < deadline:
+        dev.check_cancel()
+        proto_rec, proto_res = protocol_reply(claim_mark, "stamina_claim")
+        dlg_seen = dlg_seen or dev.exists("dlg_ap_recovered", 0.85)
+        if proto_rec is not None or dlg_seen:
+            break
+        time.sleep(0.25)
+
+    if proto_rec is not None:
+        ev = proto_res.get("evidence") or {}
+        name = ev.get("result_name") or ""
+        if proto_res.get("success") is True:
+            dev.log.info(
+                f"  协议回执 {proto_rec.get('type')}=Success：AP+{ev.get('get_ap', 0)} "
+                f"BP+{ev.get('get_bp', 0)} 回复数={ev.get('recovery_num', 0)}")
+            dev.count_done(name="stamina")
+            recovered = True
+            dev.tap_img("btn_ap_confirm", timeout=3,
+                        attempt_id=dev.attempt_id("stamina_result_ok", "once"),
+                        safety="consume", event="stamina_recovered_ok")
+        elif name in ("AlreadyGet", "AlreadyRecovery", "ApMax", "NoReward", "CantGet"):
+            dev.log.info(f"  协议回执 {proto_rec.get('type')}={name}，今天已领/无奖励可领")
+            dev.count_stop(f"协议回执 {name}（今天已领取/无奖励）", "stamina")
+        else:
+            dev.log.warning(f"  协议回执 {proto_rec.get('type')}={name or '失败'}，领取未成功")
+            dev.count_stop(f"协议回执 {name or '失败'}，未领取到 AP", "stamina")
+    elif dlg_seen:
+        dev.log.info("  ✓ AP 回复成功（画面提示；协议回执未到）")
         dev.tap_img("btn_ap_confirm", timeout=4,
                     attempt_id=dev.attempt_id("stamina_result_ok", "once"),
                     safety="consume", event="stamina_recovered_ok")
         dev.count_done(name="stamina")
-    except NotFound:
-        dev.count_stop("未出现 AP 回复提示（可能已领取，需以游戏内 AP 到账为准）",
+        recovered = True
+    else:
+        dev.count_stop("未出现 AP 回复提示且无协议回执（可能已领取，需以游戏内 AP 到账为准）",
                        "stamina")
         dev.log.info("  没有出现回复提示，按可能已领取处理，不重复点击")
 
@@ -193,9 +229,19 @@ JOBS: list[Job] = [
         job_zoom_100,
         desc="第一步：把网页缩放拨到 100% 并重新对齐画面（会抢一下前台 1~2 秒）",
     ),
-    # 「登录奖励领取」已移除：GAME START 的呼吸/发光动画让模板识别一直不成功，
-    # 这个任务每次都卡在标题页，反而拖慢日常。游戏入口请手动点（登录状态会记住）。
-    # 逻辑保留在 tasks/login.py，以后要恢复把上面两项 import 和这个 Job 加回来即可。
+    # 「游戏登录」：原先是录制任务 tasks/recipes/task_23.yaml（逐帧死记 14 步模板）。
+    # 2026-12-26 07:13 活动登录奖励 GET 盖章页一弹出来，第 4 步模板等不到 →
+    # 整个任务「结果未知」还连累后面。改成内置的「认意图」清弹窗逻辑
+    # （tasks/login.py）：看到 NEXT 点 NEXT、看到关闭点关闭、看到活动登录奖励页
+    # 点一下继续，直到认出主页；已经在主页则秒过。key 仍叫 task_23，
+    # 用户已勾选的 selection.json / order.json 不用改；录制版 yaml 会被同名 key 跳过。
+    Job(
+        "task_23",
+        "游戏登录",
+        job_login_bonus,
+        needs=login_needs(),
+        desc="标题页点 GAME START → 清掉登录奖励/活动/公告等启动弹窗 → 回主页；已在主页则直接跳过",
+    ),
     Job(
         "stamina",
         "体力领取",
@@ -286,6 +332,16 @@ JOBS: list[Job] = [
         needs=YICE_NEEDS,
         options=[YICE_COUNT_OPTION],
         desc="冒险 → 期间限定 → 异策战，默认清空带感叹号的 BOSS（第一场真打，之后 SKIP），回主页",
+    ),
+    Job(
+        "mail",
+        "领取信件",
+        job_mail,
+        needs=MAIL_NEEDS,
+        options=[SKIP_COUPON_OPTION],
+        desc="主页 → 信件。默认底部全部领取（超 100 封自动续轮）；勾选「不领折扣券」"
+             "则逐封点开领取，按固定「打折券」字样/票券 OFF 图标跳过 10%~40% 折扣券，"
+             "每封以 M2C_RewardMail / M2C_GetMailItem 回执确认，协议仍有未领未识别会报未知",
     ),
     Job(
         "任务奖励领取",

@@ -34,6 +34,15 @@ steps:
     - 1157
     safety: safe
     event: nav_alliance_donate
+    # 06:45:46 实测：点 rec_02 当场发出 C2M_GuildContributeAndPray，
+    # 0.6s 后收到 M2C_GuildContributeAndPray=Success；rec_03 只是响应弹窗按钮。
+    # 所以必须在点击 rec_02 之前记游标，并以协议回执门控这次点击。
+    protocol_action: guild_contribute_pray
+    protocol_wait: 2.5
+    protocol_retries: 0
+    fallback_confirm: rec_同盟捐拜_03
+    fallback_timeout: 6
+    fallback_tap: false
 - tap_img:
     target: rec_同盟捐拜_03
     timeout: 8

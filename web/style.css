@@ -355,6 +355,14 @@ main {
 }
 .ochip.all { border-style: dashed; }
 .ochip.all.on { border-style: solid; }
+/* 勾选框选项（如信件「不领折扣券」） */
+.ocheck {
+  width: 16px;
+  height: 16px;
+  margin: 0 4px;
+  cursor: pointer;
+  accent-color: var(--ok);
+}
 
 /* 数值型选项（扫荡次数）：短输入框 */
 .onum {

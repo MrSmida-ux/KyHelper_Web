@@ -18,6 +18,7 @@ from core.counts import CountSpec
 from core.device import Device, NotFound, Skipped
 from core.flows import (cancel_ap_refill, ensure_home, is_home, is_connecting,
                         wait_connecting)
+from core.shadow import protocol_mark, protocol_reply, protocol_wait
 from .sweep import close_sweep_result, set_count, use_point
 
 REF_W = 2560
@@ -276,6 +277,7 @@ def sweep_batch(dev: Device, count: int, attempt_id: str = ""):
             dev.log.info(f"  数量只调到 {n} 次（体力不够更多），就按 {n} 次扫")
         else:
             dev.log.info(f"  数量已调到 {n} 次")
+    sweep_mark = protocol_mark()
     dev.tap(*use_point(dev))
     confirm_seen = (dev.exists("dlg_sweep_confirm", 0.82)
                     or _wait_exists(dev, "dlg_sweep_confirm", 3))
@@ -293,15 +295,36 @@ def sweep_batch(dev: Device, count: int, attempt_id: str = ""):
         raise NotFound("遗迹扫荡确认框已出现但未能点击确认，结果未知；"
                        "禁止改走挑战或重复消耗，已停止"
                        + (f"（现场：{shot}）" if shot else ""))
+    rec, res = protocol_wait(sweep_mark, "story_sweep", timeout=0.8)
+    ptimes = int((res.get("readback") or {}).get("times") or 0) if rec is not None else 0
+    if rec is not None:
+        if ptimes > 0:
+            if ptimes != n:
+                dev.log.warning(f"  协议回执 M2C_SkipStageBattle times={ptimes}，"
+                                f"与界面设定 {n} 次不一致，以协议为准")
+            else:
+                dev.log.info(f"  协议回执 M2C_SkipStageBattle times={ptimes}，确认扫荡成功")
+            n = ptimes
+        else:
+            dev.log.info(f"  协议回执 {rec.get('type')} 已收到（times=0/无字段）")
+    else:
+        dev.log.info("  未收到 M2C_SkipStageBattle 协议回执，按模板确认结果")
+
     try:
         state = close_sweep_result(
             dev, timeout=20, attempt_id=f"{attempt_id}:result",
             event="ruins_sweep_result_ok", detail_anchor="btn_back_relic")
     except NotFound:
-        # 确定按钮已发出但结算未确认：不能回退到挑战再点一次，避免重复消耗。
+        # 协议已确认扫荡成功时，不再把界面慢判成未知后回退挑战（避免重复消耗）。
+        if ptimes > 0:
+            dev.log.warning("  结算画面未确认，但协议已确认扫荡成功，按成功计次不再重试")
+            return n
         dev.count_unknown(name="total")
         raise
     if state != "confirmed":
+        if ptimes > 0:
+            dev.log.warning("  结算奖励页未确认，但协议已确认扫荡成功，按成功计次不再重试")
+            return n
         dev.count_unknown(name="total")
         return 0
     return n
@@ -313,6 +336,7 @@ def challenge_once(dev: Device, attempt_id: str = "") -> None:
     两级挑战按钮：详情页点一次进编队页，编队页右下角红色[挑战]再点一次才开打。
     AP 不足时游戏会弹「AP回复」购买框 —— 只点取消、绝不买晶石，然后跳过任务。
     """
+    mark = protocol_mark()
     if not dev.tap_img("btn_challenge_relic", timeout=6,
                        attempt_id=f"{attempt_id}:detail" if attempt_id else "",
                        safety="consume", event="ruins_challenge_detail"):
@@ -340,14 +364,34 @@ def challenge_once(dev: Device, attempt_id: str = "") -> None:
                     attempt_id=f"{attempt_id}:party" if attempt_id else "",
                     safety="consume", event="ruins_challenge_party")
         dev.wait_stable(timeout=4)
+        rec, res = protocol_wait(mark, "story_battle_start", timeout=2.0)
+        if rec is not None:
+            pname = (res.get("evidence") or {}).get("result_name") or "?"
+            if res.get("success") is False:
+                cancel_ap_refill(dev)
+                if pname == "ApError":
+                    dev.notify("体力不足（AP 不够 10），已取消晶石购买，遗迹任务跳过")
+                raise Skipped(f"协议回执 M2C_CreateStageBattle={pname}，挑战未开始")
+            if res.get("success") is True:
+                dev.log.info("  协议回执 M2C_CreateStageBattle=Success，确认已开战")
+        else:
+            dev.log.info("  未收到 M2C_CreateStageBattle 协议回执，按模板等待结算页")
     else:
         dev.log.warning("  没进编队页（可能体力不足或直接开打）")
     # 3 波战斗通常 1~2 分钟才出结算页，给足 180 秒（只等 9 秒会误判成失败）
     # 判据用 btn_next_step（Win 结算页右下「下一步」，1.000）；title_result 是另一种结算页样式
     got = False
+    verify_logged = False
     deadline = time.time() + 180
     while time.time() < deadline:
         dev.check_cancel()
+        if not verify_logged:
+            rec, res = protocol_reply(mark, "story_battle_verify")
+            if rec is not None:
+                verify_logged = True
+                ev = res.get("evidence") or {}
+                dev.log.info("  协议回执 M2C_VerifyStageBattle result=%s 胜利=%s"
+                             % (ev.get("result_name"), ev.get("player_win")))
         if dev.exists("btn_next_step", 0.90) or dev.exists("title_result", 0.82):
             got = True
             break

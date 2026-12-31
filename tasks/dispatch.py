@@ -18,6 +18,7 @@ import time
 
 from core.device import Device, NotFound, Skipped
 from core.flows import ensure_home, enter_tokuten
+from core.shadow import protocol_mark, protocol_wait
 
 REF_W = 2560
 
@@ -51,7 +52,8 @@ CLAIM_TPLS = ("btn_dispatch_claim_all", "btn_dispatch_claim_all_trad")
 
 
 # ---------------------------------------------------------------- 进派遣页
-def open_dispatch(dev: Device) -> None:
+def open_dispatch(dev: Device) -> int | None:
+    """进入派遣页；若收到 M2C_LoadExpedition/UpdateExpedition，返回协议里的已归来数。"""
     if not ensure_home(dev):
         raise NotFound("回不到主页，可能卡在某个弹窗里")
 
@@ -60,6 +62,7 @@ def open_dispatch(dev: Device) -> None:
         raise NotFound("主页没找到 [特典] 按钮")
 
     dev.log.info("  打开派遣")
+    mark = protocol_mark()
     if not dev.tap_any(CARD_TPLS, timeout=8):
         name, score = dev.best_any(CARD_TPLS)
         tip = "（有点像但够不到门槛，多半是界面语言变了，重录这张即可）" if score >= 0.5 else ""
@@ -69,6 +72,21 @@ def open_dispatch(dev: Device) -> None:
     if not dev.exists_any(TITLE_TPLS, 0.85):
         name, score = dev.best_any(TITLE_TPLS)
         raise NotFound(f"点了派遣卡片但没进到派遣页（标题最高 {name} {score:.2f}）")
+
+    rec, res = protocol_wait(mark, "expedition_load", timeout=2.0)
+    if rec is not None:
+        rb = res.get("readback") or {}
+        arrive = int(rb.get("arrive_count") or 0)
+        dev.log.info(f"  协议回执 {rec.get('type')}：已归来 {arrive} 队 / "
+                     f"进行中 {int(rb.get('active_count') or 0)} 队")
+        # 只有旧 Expedition 系（ArriveDatas 明确）才允许用 0 直接跳过；
+        # 网页版 Explore 系的 arrives 语义尚在实跑复核，回执只写日志，
+        # 是否已归来仍由模板列表确认（守住不误跳的底线）。
+        if rec.get("type") in ("M2C_LoadExpedition", "M2C_UpdateExpedition"):
+            return arrive
+        return None
+    dev.log.info("  未收到派遣列表协议回执，按模板滚动查找已归来")
+    return None
 
 
 def find_returned(dev: Device) -> bool:
@@ -96,13 +114,15 @@ def find_returned(dev: Device) -> bool:
 
 
 # ---------------------------------------------------------------- 领奖
-def claim_all(dev: Device) -> None:
+def claim_all(dev: Device) -> bool:
     """点「全部领取」，把随后的 LvUP / 礼物一览弹窗一路点掉，直到回派遣页。
 
     阈值都按 0.90 判：这几个按钮长得像（橙红外框 + 白字），互相之间会误匹配到
     0.87 左右，真命中都是 1.000，所以卡在 0.90 才不会点错按钮。
+    返回是否确认领取成功（协议回执 Success=True 或模板回到派遣页/再派遣询问框）。
     """
     dev.count_attempt(name="claim")
+    claim_mark = protocol_mark()
     if not dev.tap_any(CLAIM_TPLS, timeout=6, threshold=0.85,
                        attempt_id=dev.attempt_id("dispatch_claim", "all"),
                        safety="consume", event="dispatch_claim_all"):
@@ -124,17 +144,32 @@ def claim_all(dev: Device) -> None:
             continue
         # 回到派遣页，或者「同队伍再度派遣」的询问框已经盖上来，都算弹窗走完
         if dev.exists_any(TITLE_TPLS, 0.85) or dev.exists("btn_dialog_yes", 0.90):
+            rec, res = protocol_wait(claim_mark, "expedition_finish", timeout=1.5)
+            if rec is not None:
+                ev = res.get("evidence") or {}
+                pname = ev.get("result_name") or "?"
+                rtype = rec.get("type") or "?"
+                if res.get("success") is False:
+                    dev.log.warning(f"  协议回执 {rtype}={pname}，派遣领取未成功")
+                    dev.count_unknown(name="claim")
+                    return False
+                dev.log.info(f"  协议回执 {rtype}={pname}，确认派遣领取")
+            else:
+                dev.log.info("  未收到派遣领取协议回执（Finish*Explore），按模板弹窗关闭确认")
             dev.count_done(name="claim")
-            return
+            return True
         time.sleep(0.8)
 
     dev.count_unknown(name="claim")
     dev.log.warning("  领奖弹窗没有全部关掉；领取结果未完全确认，停止后续再派遣")
+    return False
 
 
-def redispatch(dev: Device) -> bool:
+def redispatch(dev: Device) -> str:
     """领完奖后游戏会问「是否使用同队伍再度派遣？」，点「是」即可。
 
+    返回 "ok"（已点并等待）、"proto_ok"（协议回执明确 Success）、
+    "proto_fail"（协议回执明确失败）、"no_dialog"。
     询问框比派遣页晚一拍出现，所以看到派遣页之后再等一会儿，别急着判「没弹」。
     """
     deadline = time.time() + 12
@@ -142,17 +177,33 @@ def redispatch(dev: Device) -> bool:
         dev.check_cancel()
         if dev.exists("btn_dialog_yes", 0.90):
             dev.log.info("  弹出「是否使用同队伍再度派遣」→ 是")
+            mark = protocol_mark()
             if dev.tap_img("btn_dialog_yes", timeout=4, threshold=0.90,
                            attempt_id=dev.attempt_id("dispatch_redispatch", "yes"),
                            safety="consume", event="dispatch_redispatch_yes"):
                 dev.count_attempt(name="redispatch")
                 dev.wait_stable(timeout=12)
-                return True
+                rec, res = protocol_wait(mark, "expedition_start", timeout=2.0)
+                if rec is not None:
+                    ev = res.get("evidence") or {}
+                    pname = ev.get("result_name") or "?"
+                    rtype = rec.get("type") or "?"
+                    if res.get("success") is False:
+                        dev.log.warning(f"  协议回执 {rtype}={pname}，再派遣未成功")
+                        dev.count_unknown(name="redispatch")
+                        return "proto_fail"
+                    if res.get("success") is True:
+                        dev.log.info(f"  协议回执 {rtype}={pname}，再派遣已受理")
+                        return "proto_ok"
+                    dev.log.info(f"  协议回执 {rtype} 已收到（{pname}），需结合页面确认")
+                else:
+                    dev.log.info("  未收到再派遣协议回执（Start*Explore），按模板确认派遣状态")
+                return "ok"
         if dev.exists_any(TITLE_TPLS, 0.85):
             time.sleep(1.0)                # 页面刚回来，询问框还在路上
             continue
         time.sleep(0.5)
-    return False
+    return "no_dialog"
 
 
 def verify_dispatched(dev: Device) -> bool:
@@ -175,27 +226,45 @@ def job_dispatch(dev: Device) -> None:
 
     幂等：已经派出去的（在冷却中）列表里没有「已归来」，直接跳过。
     """
-    open_dispatch(dev)
+    proto_arrive = open_dispatch(dev)
+    if proto_arrive == 0:
+        dev.count_stop("协议回执 ArriveDatas=0（无已归来队伍）", "claim")
+        dev.log.info("  协议回执确认没有「已归来」的队伍，今天这轮没什么可领的")
+        dev.notify("派遣：没有已归来的队伍（冷却中，3~12 小时后再来）")
+        raise Skipped("派遣列表里没有「已归来」（协议回执确认）")
 
     if not find_returned(dev):
-        dev.count_stop("没有已归来的队伍", "claim")
-        dev.log.info("  列表里没有「已归来」的队伍，今天这轮没什么可领的")
-        dev.notify("派遣：没有已归来的队伍（冷却中，3~12 小时后再来）")
-        raise Skipped("派遣列表里没有「已归来」")
+        if proto_arrive and proto_arrive > 0:
+            dev.log.warning(f"  模板未认出「已归来」，但协议回执有 {proto_arrive} 队已归来，继续领取")
+        else:
+            dev.count_stop("没有已归来的队伍", "claim")
+            dev.log.info("  列表里没有「已归来」的队伍，今天这轮没什么可领的")
+            dev.notify("派遣：没有已归来的队伍（冷却中，3~12 小时后再来）")
+            raise Skipped("派遣列表里没有「已归来」")
 
     dev.log.info("  有队伍已归来，领取奖励")
-    claim_all(dev)
-    if dev.current_result is not None and dev.current_result.unknown:
+    claimed = claim_all(dev)
+    if not claimed or (dev.current_result is not None and dev.current_result.unknown):
         ensure_home(dev)
         return
 
-    if redispatch(dev):
+    rd = redispatch(dev)
+    if rd == "proto_ok":
+        # 请求-响应已明确 Success，是强判据；按钮模板只做补充确认，不再把它降级成未知。
+        if dev.exists("btn_accel", 0.90):
+            dev.log.info("  ✓ 协议回执 Success + 页面[加速]按钮确认，已用同队伍再派遣一轮")
+        else:
+            dev.log.info("  ✓ 协议回执 Success 确认再派遣已受理（[加速]按钮未认出，不影响结果）")
+        dev.count_done(name="redispatch")
+    elif rd == "ok":
         if verify_dispatched(dev):
             dev.count_done(name="redispatch")
             dev.log.info("  ✓ 已用同队伍再派遣一轮")
         else:
             dev.count_unknown(name="redispatch")
             dev.log.warning("  点了「是」但没确认到派遣成功，请留意")
+    elif rd == "proto_fail":
+        dev.log.warning("  协议回执明确再派遣失败，跳过派遣成功确认")
     else:
         dev.count_stop("未出现同队伍再派遣询问框", "redispatch")
         # 奖励已经领到了，再派遣失败不该让整个任务算失败

@@ -29,6 +29,7 @@ import time
 from core.counts import CountSpec
 from core.device import Device, NotFound, Skipped
 from core.flows import ensure_home
+from core.shadow import protocol_mark, protocol_reply, protocol_wait
 
 REF_W = 2560
 
@@ -319,20 +320,33 @@ def close_results(dev: Device, settle_wait: float = 45.0) -> int:
         wait = settle_wait if page == 0 else 6.0
         deadline = time.time() + wait
         m = None
+        back_on_list = 0
         while time.time() < deadline:
             dev.check_cancel()
             dev.screen(True)
             if not _result_shown(dev):
+                # 关完一页后已经稳定停在列表页（结算信号没了）→ 不会再有下一页，
+                # 别把 6 秒等满。要连续 3 轮（~1.5s）都认在列表才算，防转场闪烁误判。
+                # 2026-12-26 基线：一次异策战 6 次结算各白等约 7 秒（合计 ~40s）。
+                if page >= 1 and on_list(dev):
+                    back_on_list += 1
+                    if back_on_list >= 3:
+                        break
+                else:
+                    back_on_list = 0
                 time.sleep(0.5)
                 continue
+            back_on_list = 0
             m = _find_close(dev)
             if m is not None:
                 break
             # 认出结算页但[关闭]还没清晰（正在淡入）——再等
             time.sleep(0.5)
         if m is None:
-            # 没等到结算页：第一行是「本来就没有结算」，正常退出，不报错。
-            if page == 0:
+            if back_on_list >= 3:
+                dev.log.info("  已回到列表，没有下一页结算")
+            elif page == 0:
+                # 没等到结算页：第一行是「本来就没有结算」，正常退出，不报错。
                 dev.log.info("  没有结算页，不用关")
             else:
                 dev.log.warning("  下一页结算没等到，先停手（避免乱点）")
@@ -426,10 +440,23 @@ def challenge_once(dev: Device, attempt_id: str = "") -> None:
         time.sleep(0.5)
     dev.wait("title_party", timeout=10)
     dev.wait_stable(timeout=5)
+    mark = protocol_mark()
     if not dev.tap_img("btn_challenge", timeout=8, threshold=0.88,
                        attempt_id=f"{attempt_id}:party" if attempt_id else "",
                        safety="consume", event="yice_party_challenge"):
         raise NotFound("编队页没找到[挑战]")
+    rec, res = protocol_wait(mark, "yice_battle_start", timeout=2.0)
+    if rec is not None:
+        pname = (res.get("evidence") or {}).get("result_name") or "?"
+        if res.get("success") is False:
+            cancel_buy(dev)
+            if pname in ("NoAtkCnt", "NoAtkCntInsteadItem", "NoOpen"):
+                raise Skipped(f"协议回执 M2C_CreateActivityLimitBattle={pname}，挑战次数已用完/未开放")
+            raise NotFound(f"协议回执 M2C_CreateActivityLimitBattle={pname}，挑战未开始")
+        if res.get("success") is True:
+            dev.log.info("  协议回执 M2C_CreateActivityLimitBattle=Success，确认已开战")
+    else:
+        dev.log.info("  未收到 M2C_CreateActivityLimitBattle 协议回执，按模板等待战斗")
     why = wait_battle(dev)
     if why == "no_start":
         dev.dump("yice_battle_not_start")
@@ -440,6 +467,13 @@ def challenge_once(dev: Device, attempt_id: str = "") -> None:
         dev.count_unknown(name="yice")
         dev.notify(f"这场打了 {BATTLE_LIMIT:.0f} 秒还没结束，停止后续消耗，麻烦你看一眼")
         raise NotFound("战斗超时，结果未知，已停止后续挑战")
+    rec, res = protocol_wait(mark, "yice_battle_verify", timeout=2.0)
+    if rec is not None:
+        ev = res.get("evidence") or {}
+        dev.log.info(f"  协议回执 M2C_VerifyActivityLimitBattle={ev.get('result_name') or '?'}"
+                     f"（{ev.get('end_play') or '无 endPlay'}）")
+    else:
+        dev.log.info("  未收到 M2C_VerifyActivityLimitBattle 协议回执，按模板确认结算")
     dev.log.info("  战斗结束")
     close_results(dev)
 
@@ -453,6 +487,7 @@ def skip_once(dev: Device, attempt_id: str = "") -> bool:
     if m is None:
         return False
     dev.log.info(f"  点[SKIP] @({m.cx},{m.cy})")
+    mark = protocol_mark()
     dev.tap(m.cx, m.cy, attempt_id=attempt_id,
             safety="consume", event="yice_skip", target=SKIP)
     t0 = time.time()
@@ -466,9 +501,29 @@ def skip_once(dev: Device, attempt_id: str = "") -> bool:
         # 其实挑战次数还剩 1/3，白白收工。
         dev.screen(True)
         if _result_shown(dev):
+            rec, res = protocol_wait(mark, "yice_skip", timeout=1.5)
+            if rec is not None:
+                ev = res.get("evidence") or {}
+                if res.get("success") is False:
+                    dev.log.warning(f"  协议回执 M2C_SkipActivityLimitBattle="
+                                    f"{ev.get('result_name') or '?'}，未计成功")
+                    close_results(dev)
+                    return False
+                dev.log.info(f"  协议回执 M2C_SkipActivityLimitBattle="
+                             f"{ev.get('result_name') or '?'}，确认 SKIP 成功")
+            else:
+                dev.log.info("  未收到 M2C_SkipActivityLimitBattle 协议回执，按模板结算")
             close_results(dev)
             return True
         time.sleep(0.4)
+    rec, res = protocol_reply(mark, "yice_skip")
+    if rec is not None:
+        ev = res.get("evidence") or {}
+        if res.get("success") is True:
+            dev.log.info(f"  协议回执 M2C_SkipActivityLimitBattle="
+                         f"{ev.get('result_name') or '?'}，确认 SKIP 成功（结算画面未认出）")
+            close_results(dev)
+            return True
     return False
 
 

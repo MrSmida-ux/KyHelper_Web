@@ -24,9 +24,14 @@ steps:
     timeout: 3
     then:
     - note: 有可领取的竞技币（时间奖励）→ 领取，再关掉奖励弹窗
+    - protocol_mark: arena3_coin
     - tap_img:
         target: rec_竞技场3v3快速战斗_05
         timeout: 6
+    - protocol_check:
+        mark: arena3_coin
+        action: arena3_coin
+        wait: 2.0
     - tap_img:
         target: rec_竞技场3v3快速战斗_06
         timeout: 8
@@ -44,11 +49,17 @@ steps:
 - tap_img:
     target: rec_竞技场3v3快速战斗_08
     timeout: 6
+- protocol_mark: arena3_battle
 - tap_img:
     target: rec_竞技场3v3快速战斗_09
     timeout: 6
     safety: consume
     event: arena3_skip_confirm
+- protocol_check:
+    mark: arena3_battle
+    action: arena3_battle
+    wait: 3.0
+    fail_fast: true
 # MAX 确认后会直接跳到战绩页。必须看到“纪录”选中页签才接受本轮完成；
 # 等待超时则保留现场，不重点 MAX/确定，避免结果未知时再次消耗。
 - wait:

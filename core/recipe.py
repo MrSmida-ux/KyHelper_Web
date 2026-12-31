@@ -58,6 +58,16 @@
                              所以默认先等 3 秒；wait / rounds 可调。
     note: 文字                            往日志里写一行
 
+  协议证据（仅 protocol_evidence: on 生效；shadow/off 自动跳过、零决策影响）
+    protocol_mark: 名字                   在点击前记下只读协议流游标
+    protocol_check: {mark: 名字, action: 动作名, wait: 秒, fail_fast: true}
+                             点击后只读核对对应下行回执并打日志；无回执/无流
+                             回退模板路径；fail_fast 时失败枚举判 Skipped
+    tap_img 也可直接带 protocol_action / protocol_wait / protocol_retries /
+    fallback_confirm：点击前记游标、点击后等对应下行回执作为是否生效的判据；
+    无回执且按钮仍在时安全重重点一次；off/shadow 下走 fallback_confirm 旧模板路径。
+    这样协议回执是动作的「请求-响应确认」，而不仅是事后日志。
+
   通用可选参数（任何步骤都能加）
     optional: true           失败就跳过，不中断任务
     timeout: 秒               覆盖默认超时
@@ -162,7 +172,7 @@ def collect_needs(steps: list[Step]) -> list[str]:
 
 # ---------------------------------------------------------------- 执行
 def exec_steps(dev: Device, steps: list[Step], log, depth: int = 0,
-               scope: str = "") -> None:
+               scope: str = "", state: dict[str, Any] | None = None) -> None:
     """按顺序执行一组步骤。
 
     某一步「等不到东西」时，先看一眼**上一步点的那个按钮还在不在**：
@@ -172,6 +182,8 @@ def exec_steps(dev: Device, steps: list[Step], log, depth: int = 0,
     最多两轮。按钮已经不在了就不乱点 —— 说明点击是生效的，只是下一页慢。
     """
     pad = "  " * (depth + 1)
+    if state is None:
+        state = {"marks": {}}
     retries: dict[int, int] = {}
     i = 0
     while i < len(steps):
@@ -179,7 +191,7 @@ def exec_steps(dev: Device, steps: list[Step], log, depth: int = 0,
         st = steps[i]
         head = f"{pad}{i + 1:02d}."
         try:
-            _exec_one(dev, st, log, head, depth, scope)
+            _exec_one(dev, st, log, head, depth, scope, state)
         except NotFound as e:
             if st.args.get("optional"):
                 log.warning(f"{head} {st} 跳过 —— {e}")
@@ -354,9 +366,129 @@ def _find_in_region(dev: Device, name: str, region, timeout: float,
         time.sleep(0.25)
 
 
+def _protocol_gate_after_tap(dev: Device, name: str, a: dict, mark, action: str,
+                            log, head: str, retry_tap) -> None:
+    """点击后用只读协议回执确认这次动作是否真的生效。
+
+    协议流是只读旁听，不能主动发帧；这里把它当作「请求-响应」里的响应侧：
+      · on 模式：点击前已记游标 → 等对应下行回执；
+        明确失败枚举直接 NotFound，不静默算成功；
+        没有回执且目标模板还在 → 用新的 attempt_id 安全重重点一次；
+        仍无回执但确认弹窗/确认键已出现 → 记录画面兜底；否则 NotFound。
+      · off/shadow：不读回执，按 fallback_confirm 走原来的模板流程（保底线）。
+    """
+    from .shadow import protocol_enabled, protocol_wait
+
+    confirm_fallback = a.get("fallback_confirm")
+    confirm_th = a.get("confirm_threshold", 0.88)
+
+    if not protocol_enabled() or not mark or mark[0] is None:
+        # 协议旁路关闭/影子模式：退回旧模板路径，行为与改造前一致。
+        # fallback_tap: false 只等待/确认它出现，把点击留给配方下一步（如先等回执再关弹窗）。
+        if isinstance(confirm_fallback, str) and confirm_fallback \
+                and dev.matcher.has(confirm_fallback):
+            m = dev.wait(confirm_fallback, float(a.get("fallback_timeout",
+                                                         a.get("timeout", 6)) or 6))
+            cx, cy = int(m.cx), int(m.cy)
+            if a.get("fallback_tap", True):
+                log.info(f"{head} 未启用协议回执，按模板等待 [{confirm_fallback}] "
+                         f"@({cx},{cy}) 相似度 {m.score:.3f}")
+                dev.tap(cx, cy)
+                _settle_after_tap(dev, float(a.get("settle", 0.25)))
+            else:
+                log.info(f"{head} 未启用协议回执，已等到 [{confirm_fallback}] "
+                         f"@({cx},{cy})，由后续步骤点击")
+        return
+
+    timeout = float(a.get("protocol_wait", a.get("reply_timeout", 3.0)) or 3.0)
+    retries = max(0, int(a.get("protocol_retries", 1) or 0))
+    attempt = 0
+    while True:
+        rec, res = protocol_wait(mark, action, timeout=timeout)
+        if rec is not None:
+            ev = res.get("evidence") or {}
+            pname = ev.get("result_name") or "?"
+            if res.get("success") is False:
+                log.warning(f"{head} 协议回执 {rec.get('type')}={pname}（{action}），动作未成功")
+                raise NotFound(f"协议回执 {rec.get('type')}={pname}，动作未成功")
+            log.info(f"{head} 协议回执 {rec.get('type')}={pname}（{action}）")
+            return
+        if attempt < retries:
+            attempt += 1
+            # 弹窗已经出来时绝不重复点（可能只是回执解析延迟），走下面的画面兜底。
+            if flows.gift_popup_up(dev, 0.0):
+                break
+            dev.screen(True)
+            if dev.matcher.find(dev.screen(), name, a.get("threshold")) is not None:
+                log.warning(f"{head} 未收到 [{action}] 协议回执且 [{name}] 仍在 "
+                            f"→ 安全重试（{attempt}/{retries}）")
+                mark = retry_tap(attempt)
+                continue
+        break
+
+    confirm = confirm_fallback if isinstance(confirm_fallback, str) and confirm_fallback \
+        else "title_gift"
+    if dev.matcher.has(confirm) and dev.find(confirm, confirm_th) is not None:
+        log.warning(f"{head} 未收到 [{action}] 协议回执，但画面已出现 [{confirm}]，"
+                    "按画面兜底确认")
+        return
+    raise NotFound(f"未收到 [{action}] 协议回执，点击未确认生效")
+
+
 def _exec_one(dev: Device, st: Step, log, head: str, depth: int,
-              scope: str = "") -> None:
+              scope: str = "", state: dict[str, Any] | None = None) -> None:
     op, a = st.op, st.args
+    if state is None:
+        state = {"marks": {}}
+
+    if op == "protocol_mark":
+        # 记住当前只读协议游标（不点击、不发帧）。仅 protocol_evidence=on 时有效，
+        # shadow/off 模式下得到空游标，后续 protocol_check 自动跳过 → 零决策影响。
+        from .shadow import protocol_mark
+        name = str(_v(a) or "default")
+        state.setdefault("marks", {})[name] = protocol_mark()
+        log.info(f"{head} 协议游标 [{name}] 已记录")
+        return
+
+    if op == "protocol_check":
+        # 只读核对某动作的协议回执：命中即打日志；失败枚举可按 fail_fast 跳过。
+        # 无回执/无流/异常一律回退模板路径，不阻断原流程。
+        from .shadow import protocol_wait
+        name = str(a.get("mark") or _v(a) or "")
+        action = str(a.get("action") or name)
+        marks = state.setdefault("marks", {})
+        if name not in marks:
+            log.info(f"{head} 未记录协议游标 [{name}]，跳过协议回执核对")
+            return
+        mark = marks.get(name)
+        timeout = float(a.get("wait", a.get("timeout", 0)) or 0)
+        if not mark or mark[0] is None:
+            # 旁路未启用（off/shadow）或没有连接：不用白等 timeout，直接回退模板路径。
+            log.info(f"{head} 未收到 [{action}] 协议回执（协议旁路未启用），按模板路径继续")
+            return
+        rec, res = protocol_wait(mark, action, timeout=timeout)
+        if rec is None:
+            log.info(f"{head} 未收到 [{action}] 协议回执，按模板路径继续")
+            return
+        ev = res.get("evidence") or {}
+        rb = res.get("readback") or {}
+        pname = ev.get("result_name")
+        if res.get("success") is False:
+            log.warning(f"{head} 协议回执 {rec.get('type')}={pname or '失败'}（{action}）")
+            if a.get("fail_fast"):
+                raise Skipped(f"协议回执 {rec.get('type')}={pname or '失败'}")
+            return
+        if pname:
+            log.info(f"{head} 协议回执 {rec.get('type')}={pname}（{action}）")
+        else:
+            detail = "，".join(f"{k}={rb[k]}" for k in (
+                "unread_count", "unclaimed_count", "deleted_count",
+                "arrive_count", "active_count", "new_item_count", "money",
+                "get_coin_num", "hero_count", "item_count", "boss_dmg",
+                "new_total_point", "layer", "stage_count", "reward_val") if k in rb)
+            log.info(f"{head} 协议回执 {rec.get('type')} 已收到"
+                     + (f"（{detail}）" if detail else ""))
+        return
 
     if op == "note":
         log.info(f"{head} · {_v(a, 'value', '')}")
@@ -460,10 +592,27 @@ def _exec_one(dev: Device, st: Step, log, head: str, depth: int,
                 x, y = recorded
         log.info(f"{head} 点击 [{name}] @({x},{y}) 相似度 {score:.3f}")
         occurrence = a.get("attempt") or f"{scope}:{depth}:{head}"
-        dev.tap(x, y, attempt_id=str(a.get("attempt_id")
-                                    or f"recipe:{dev.job_key}:{name}:{occurrence}"),
+        base_attempt = str(a.get("attempt_id")
+                           or f"recipe:{dev.job_key}:{name}:{occurrence}")
+        p_action = a.get("protocol_action")
+        mark = None
+        if p_action:
+            from .shadow import protocol_mark
+            mark = protocol_mark()
+        dev.tap(x, y, attempt_id=base_attempt,
                 safety=a.get("safety"), event=str(a.get("event", "")), target=name)
         _settle_after_tap(dev, float(a.get("settle", 0.25)))
+        if p_action:
+            def _retry_tap(n: int):
+                from .shadow import protocol_mark
+                m2 = protocol_mark()
+                # 重试必须换新 attempt_id，否则会被 Device 的动作台账拦截（等于没点）。
+                dev.tap(x, y, attempt_id=f"{base_attempt}:proto_retry{n}",
+                        safety=a.get("safety"), event=str(a.get("event", "")), target=name)
+                _settle_after_tap(dev, float(a.get("settle", 0.25)))
+                return m2
+            _protocol_gate_after_tap(dev, name, a, mark, str(p_action),
+                                     log, head, _retry_tap)
         return
 
     if op == "tap_xy":
@@ -552,7 +701,7 @@ def _exec_one(dev: Device, st: Step, log, head: str, depth: int,
         for n in range(times):
             dev.check_cancel()
             log.info(f"{head} 循环 {n + 1}/{times}")
-            exec_steps(dev, sub, log, depth + 1, f"{scope}:repeat{n + 1}")
+            exec_steps(dev, sub, log, depth + 1, f"{scope}:repeat{n + 1}", state)
         return
 
     if op == "if":
@@ -583,7 +732,7 @@ def _exec_one(dev: Device, st: Step, log, head: str, depth: int,
                     dev.step_matches[st.args["_reuse_match"]] = found_match
                     break
         exec_steps(dev, branch_steps, log,
-                   depth + 1, f"{scope}:if:{ok}")
+                   depth + 1, f"{scope}:if:{ok}", state)
         return
 
     if op == "if_red":
@@ -596,7 +745,7 @@ def _exec_one(dev: Device, st: Step, log, head: str, depth: int,
         log.info(f"{head} 红色占比 {ratio * 100:.1f}%（门槛 {need * 100:.0f}%）→ "
                  f"{'有红点' if hit else '没红点'}")
         exec_steps(dev, parse_steps(a.get("then" if hit else "else", [])), log,
-                   depth + 1, f"{scope}:red:{hit}")
+                   depth + 1, f"{scope}:red:{hit}", state)
         return
 
     if op == "gift_ok":

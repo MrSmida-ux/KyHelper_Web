@@ -410,3 +410,22 @@ bot:
 - `fixed/max/min` 及现有数量控件有统一行为，资源不足可安全收尾。
 - 每个任务和整轮结束都有可核对的次数、状态、原因和未知项统计。
 - 离线测试与历史资料分析通过；后续实机验证记录持续补入本文档。
+
+## 14. 2026-12-26 进展：只读协议证据链路（取代 12.5 的“未读取”现状）
+
+> 12.5 描述的是改造前现状；以下为已入库实现与当前边界。
+
+- **只读不发送**：不注入/不重放/不伪造协议帧，不改内存；CDP `Network` 域只旁观云游戏 WebSocket（两级 iframe 下 attach 外层 iframe target 即可收到 `Network.webSocketFrameSent/Received`，无需页面 JS hook）。
+- **解码链路**：`assets/protocol_types.json`（1493 类型 = 1201 class + 290 enum + 2 struct，含 267 个枚举成员名→值）→ `core/protocol_codec.py`（LZ4 block + 帧头 + ObjectSerializer，严格 token 校验，失败抛错降级）。
+- **实时管道**：`core/protocol_stream.py::ProtocolStream`（自动重连、`wait_for(type, timeout, since_seq)` 并发等待、状态聚合、影子落盘）；`tools/protocol_sniff.py` 为独立只读探针。
+- **语义与期望表**：`core/protocol_state.py`（6 类真实帧消息 + 任务/信件/派遣/登录/AP-BP/竞技场等离线扩充 + 通用 `Result` 回执，`success` 按枚举成员 `Success` 判定）；`core/evidence.py`（16 个动作→回执期望，`verified=False` 待实帧对账）。
+- **影子模式（守住底线）**：`core/shadow.py` 已接入 `run.py` 与 `gui_server.py` 的 `run_jobs` 外层；默认 `protocol_evidence: shadow`（`config.yaml` 写 `off` 可关），协议失败静默降级；任务执行仍完全走现有模板路径，旁路只落语义证据与帧类型摘要到 `logs/protocol-shadow/`。
+- **验证进度**：全量单测 112 条（见 todo.md）；历史真实下行帧 12/12 解码；现场只读捕获到 `C2M_SendUpdate` 心跳并解码；下行各页面帧待下一轮任务/界面互动后由旁路自动采集对账，对账通过后再接 T10 证据主路径。
+- **已知边界**：`dump.cs` 继承字段尚未合入 schema（派生嵌套类型如 `MailSaveData : MailData` 需实帧确认）；上行 `0xa196c8bc` 未解；本地引擎桥 T6 尚未开始。
+
+## 15. 2026-12-26 17:2x 进展：救援战真实帧验证 + 本地引擎 wasm 只读桥（T6）
+
+- **协议 schema 修复**：嵌套枚举按运行时 `Namespace.Outer+Inner` 规范名重算 typeCode（`assets/protocol_types.json` 1493 类型/434,977B）；null 数组/字符串统一 `0xffffffff` 占位；`enum_name` 支持 `+` 嵌套名。
+- **救援战实测**：援助（`M2C_JoinRaid` Success=1 / NoHp=5、`M2C_UpdateRaid`）、发起（`M2C_CreateRaid` Success=4，`M2C_UpdateItem` 消耗 BP 道具）、求助范围（`M2C_UpdateRaidHelp`）。`core/evidence.py` 的 `raid_list`/`raid_report_list`/`raid_join`/`raid_update`/`raid_start`/`raid_help_set` 已 `verified=True`；`raid_reward` 仍未观察到 `M2C_GetRaidReward`。
+- **引擎桥 T6**：`core/engine_bridge.py` 已入库并在现场实测：扫描 wrapper executionContextId 找到玩家帧主世界，`Runtime.queryObjects(WebAssembly.Memory.prototype)` 拿到 1.07GB 线性内存与 612 导出 wasm 实例（memory 导出 `bk`/table `Ak`）；只读 API `heap_stats/read_bytes/read_cstring/find_pattern` 可用，不写内存、不调导出、不发 `SendMessage`。
+- **边界**：引擎桥尚未接入业务状态读取（需先定位 IL2CPP 对象布局）；上行 `C2M_UpdateRaid`/`BattleCommand` 解码未闭合；任务执行仍走模板路径 + shadow 旁路，未切主路径。

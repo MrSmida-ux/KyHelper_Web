@@ -46,6 +46,7 @@ sys.path.insert(0, str(ROOT_FILE))
 from core import Cancelled, NotFound, bootstrap, chrome_profile, hotupdate, paths, recipe, ui_state, update  # noqa: E402
 from core.log import LogCleaner, save_shot, setup  # noqa: E402
 from core.recorder import Recording  # noqa: E402
+from core.shadow import mode_from_config as shadow_mode_from_config, shadow_session  # noqa: E402
 from tasks import load_jobs, run_jobs, save_order  # noqa: E402
 from tasks.registry import (  # noqa: E402
     load_options, load_selection, order_path, resolved_options, save_options,
@@ -787,6 +788,10 @@ class Session:
                 if picked and str(picked[0]).strip():
                     clean[k] = [str(picked[0]).strip()[:40]]
                 continue
+            if opt.get("type") == "checkbox":
+                raw = str(picked[0]).strip().lower() if picked else ""
+                clean[k] = ["1"] if raw in ("1", "true", "on", "yes") else []
+                continue
             allowed = [str(c.get("v")) for c in (opt.get("choices") or [])]
             clean[k] = [str(v) for v in picked if str(v) in allowed]
         self.opts[key] = clean
@@ -975,8 +980,11 @@ class Session:
 
         self.log.info("=" * 40)
         try:
-            ok, fail = run_jobs(self.dev, jobs, on_job=on_job, on_result=on_result,
-                                opts_map=opts_map, on_summary=on_summary)
+            # T8 影子旁路：只读旁听协议并落语义证据，不影响模板路径任何决策
+            with shadow_session(ROOT, mode=shadow_mode_from_config(self.cfg),
+                                log=self.log, tag="gui"):
+                ok, fail = run_jobs(self.dev, jobs, on_job=on_job, on_result=on_result,
+                                    opts_map=opts_map, on_summary=on_summary)
             if self.run_summary is None:
                 # 兼容测试替换/旧版 run_jobs：没有汇总回调时仍保留旧单行格式。
                 skip = sum(1 for v in self.status.values() if v == "skip")
@@ -1060,13 +1068,16 @@ class Session:
             pass
 
     # ------------------------------------------------------------ 录制
-    def _free_key(self, key: str) -> str:
+    def _free_key(self, key: str, check_templates: bool = False) -> str:
         """分配一个绝不与现有任务/模板文件冲突的 key。
 
         以前 key 是前端按 S.tasks.length+1 拼的：删过任务会留编号空洞，连续录制
         时列表又没刷新回来 —— 两次都算到同一个 key，而 save() 是直接覆盖同名
         yaml，结果新录的把刚录的悄悄顶掉（看着就是「加了两个只剩一个」）。
         这里以服务端权威状态分配，`task_N` 形式往后递增，绝不复用已存在的编号。
+
+        check_templates=True 用于「改 key 保存」：防止把模板改名到旧任务遗留的
+        rec_<key>_* 上造成覆盖。
         """
         import re
         key = str(key or "").strip() or "new_task"
@@ -1074,7 +1085,13 @@ class Session:
         recipes = ROOT / "tasks" / "recipes"
 
         def taken(k: str) -> bool:
-            return k in used or (recipes / f"{k}.yaml").exists()
+            if k in used or (recipes / f"{k}.yaml").exists():
+                return True
+            if check_templates:
+                for ext in (".png", ".json"):
+                    if any(self.matcher.dir.glob(f"rec_{k}_*{ext}")):
+                        return True
+            return False
 
         if not taken(key):
             return key
@@ -1141,9 +1158,12 @@ class Session:
     def rec_save(self, key: str, name: str, desc: str, steps=None) -> dict:
         if not self.recording:
             return {"ok": False, "hint": "没有在录制"}
-        # 标识框用户可能手改过；若撞到已存在的任务/文件，换一个空闲 key，
-        # 绝不覆盖别的录制（save() 本身是直接写同名 yaml，不做存在性检查）。
-        key = self._free_key(key) if key else self.recording.key
+        # 标识框用户可能手改过；若撞到已存在的任务/文件（含旧录制遗留模板），
+        # 换一个空闲 key，绝不覆盖别的录制或旧模板。保持当前 key 则只用新编号。
+        if key and key != self.recording.key:
+            key = self._free_key(key, check_templates=True)
+        else:
+            key = self.recording.key
         try:
             path = self.recording.save(key=key, name=name, desc=desc, steps=steps)
         except Exception as e:

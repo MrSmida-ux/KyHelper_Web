@@ -1,0 +1,117 @@
+key: task_21
+name: 周回
+desc: GUI 录制 · 10 步
+steps:
+- tap_img:
+    target: rec_task_21_01
+    timeout: 6
+    at:
+    - 1263
+    - 1402
+    after:
+      captured_at: 1798696917.922
+      frame_seq: 29726
+      page_candidates: []
+      needs_sample: true
+- tap_img:
+    target: rec_task_21_02
+    timeout: 6
+    at:
+    - 2168
+    - 872
+    after:
+      captured_at: 1798696924.757
+      frame_seq: 29958
+      page_candidates: []
+      needs_sample: true
+- tap_img:
+    target: rec_task_21_03
+    timeout: 6
+    at:
+    - 1509
+    - 455
+    after:
+      captured_at: 1798696935.364
+      frame_seq: 30419
+      page_candidates: []
+      needs_sample: true
+- tap_img:
+    target: rec_task_21_04
+    timeout: 6
+    at:
+    - 1679
+    - 697
+    after:
+      captured_at: 1798696957.422
+      frame_seq: 31364
+      page_candidates: []
+      needs_sample: true
+- tap_img:
+    target: rec_task_21_05
+    timeout: 6
+    at:
+    - 1738
+    - 1117
+    after:
+      captured_at: 1798696961.552
+      frame_seq: 31528
+      page_candidates: []
+      needs_sample: true
+- tap_img:
+    target: rec_task_21_06
+    timeout: 6
+    at:
+    - 1910
+    - 869
+    after:
+      captured_at: 1798696967.949
+      frame_seq: 31805
+      page_candidates: []
+      needs_sample: true
+- tap_img:
+    target: rec_task_21_07
+    timeout: 6
+    at:
+    - 1474
+    - 1054
+    after:
+      captured_at: 1798696976.864
+      frame_seq: 32233
+      page_candidates:
+      - page: gift_popup
+        anchor: title_gift
+        score: 0.9959
+      needs_sample: false
+- tap_img:
+    target: rec_task_21_08
+    timeout: 6
+    at:
+    - 1269
+    - 1292
+    after:
+      captured_at: 1798696983.186
+      frame_seq: 32483
+      page_candidates: []
+      needs_sample: true
+- tap_img:
+    target: rec_task_21_09
+    timeout: 6
+    at:
+    - 1641
+    - 1311
+    after:
+      captured_at: 1798696991.028
+      frame_seq: 32825
+      page_candidates: []
+      needs_sample: true
+- tap_img:
+    target: rec_task_21_10
+    timeout: 6
+    at:
+    - 368
+    - 1405
+    after:
+      captured_at: 1798696994.757
+      frame_seq: 32995
+      page_candidates: []
+      needs_sample: true

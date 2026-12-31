@@ -15,7 +15,7 @@
 > 统一选项尚未完成。接手或修改任务前先读
 > [重构方案与当前完成度](docs/page-state-refactor-plan.md)，不要把目标设计当成现有功能。
   
-> **不想装 Python？** 下 [**v1.2.13 免安装版**](https://github.com/MrSmida-ux/KyHelper_Web/releases/latest)
+> **不想装 Python？** 下 [**v1.2.14 免安装版**](https://github.com/MrSmida-ux/KyHelper_Web/releases/latest)
 > （Windows x64，zip 约 71 MB）：解压后双击 `KyHelper_Web.exe` 就能跑，
 > 运行时和 opencv/numpy 都打包在 `_internal/` 里，只需要本机装有 Chrome 或 Edge。
 > 想改代码或自己加模板，再按下面的源码方式跑。
@@ -222,11 +222,21 @@ iframe 里显示的是**站点的会员登录页**（`signup.html?type=webgl`）
 4. **等待新帧而不是反复扫旧图**：`wait()` 遇到静止且没有新帧时会等待画面更新或轮询截止，
    不再每个 poll 周期对同一帧重复跑全部模板。
 
-### OCR、Unity 布局与“精准判断”的边界
+### OCR、协议只读证据与“精准判断”的边界
 
-当前**没有使用 OCR，也没有读取游戏 HTTP/WebSocket 业务响应**。页面判断主要靠模板、ROI、
-红点颜色和少量像素指纹。后续即使补 OCR，也只在已经确认的页面里识别小区域动态文字/数字，
-不让全图 OCR 决定页面跳转或单独决定消耗性点击。
+当前**没有使用 OCR**。页面跳转/按钮定位仍靠模板、ROI、红点颜色和少量像素指纹；**消耗性动作仍走现有模板点击与安全账本**。已迁移链路在 `protocol_evidence: on` 时用只读协议回执核对/判定，回执缺失、不匹配或异常一律回退模板路径（`shadow` 严格只采集、不影响决策；`off` 完全不连协议流）。
+
+2026-12-26 起新增「只读协议证据」链路（全部本地、只读，不发送/不重放/不伪造协议帧）：
+
+- `assets/protocol_types.json`（1493 类型 schema，含 web 版 typeCode 与 267 个枚举成员名）→ `core/protocol_codec.py` 把服务器下行二进制帧（LZ4 block + ObjectSerializer）解成字段；
+- `core/protocol_stream.py` / `tools/protocol_sniff.py`：用 CDP Network 域只读旁听云游戏 WebSocket（两级 iframe 也能拿到帧，无需注入页面）；
+- `core/protocol_state.py` / `core/evidence.py`：语义状态聚合、动作→回执期望表（任务/信件/派遣/AP-BP 等）与 `wait_for` 事件驱动等待；
+- `core/shadow.py`：`protocol_evidence` 三态：`off` 不连流；`shadow`（默认）只读采集语义证据到 `logs/protocol-shadow/`，`protocol_mark()/protocol_reply()` 一律返回空、零决策影响；`on` 才让已迁移链路采用协议回执（缺失/失败自动回退模板）。当前 `config.yaml` 已设为 `on`，协议流失败自动静默降级，不影响原有任务结果。
+- 已接入协议回执的链路（2026-12-27 全量补齐，20 个游戏内日常入口已全部接线）：任务奖励 `quest_claim_all`（Success=1 才计完成，GetDataError=0 停止不虚报）、信件 `mail_load/mail_claim`、派遣 Explore 系 `expedition_load/expedition_finish/expedition_start`、体力 `stamina_claim`、主线/遗迹/资源收集/周回 `story_sweep` 与 `story_battle_start/verify`、救援 `raid_*`、圣骑士 `paladin_gift`、登录 `login_enter`、市场免费礼物 `market_free_gift`、免费召唤 `summon_free_draw`（`M2C_DrawCard` 字段解码待修，先用 `M2C_UpdateDraw` 回执+模板兜底）、同盟捐拜 `guild_contribute_pray`、竞技场 `arena3_coin/arena3_battle/arena1_coin/arena1_battle`、异策战 `yice_battle_start/verify/skip`、迷宫 `maze_area_select/maze_reward_select/maze_skip/maze_battle_start/verify`、PASS/任务批量领取 `pass_claim/quest_claim_all`。通用配方支持 `protocol_mark` / `protocol_check`，代码任务统一 `protocol_mark` / `protocol_wait`（无流/无回执自动回退模板；协议明确失败枚举直接停止或跳过，不虚报成功）。`core/protocol_state.py` 已有对应语义提取，历史 37B 上行壳继续单列 known-unparsed；2026-12-27 对账报告达到 **未映射下行 0 类**，并新增 `tests/test_protocol_coverage.py` 强制检查所有日常入口都有协议钩子、recipe 引用的 action 都在 manifest 登记（全量 165 条单测通过）。
+- `core/engine_bridge.py`（2026-12-26 打通，只读）：本地跑着的 Unity WebGL 引擎 wasm 线性内存只读桥。在 wrapper target 上扫描 executionContextId 命中玩家帧主世界（当前 contextId=4），用 `Runtime.queryObjects(WebAssembly.Memory.prototype)` + `Runtime.callFunctionOn` 提供 `heap_stats()`、`read_bytes()`、`read_cstring()`、`find_pattern()`；实测内存 ≈1.07GB、612 导出、读 16B ≈1ms、扫 64MB ≈0.2s；不写内存、不调 wasm 导出函数、不发 `SendMessage`，连接失效自动重挂。
+- 救援战真实帧已验证（2026-12-26）：援助（`M2C_JoinRaid` Success=1 / 失败 NoHp=5、`M2C_UpdateRaid`）、发起（`M2C_CreateRaid` Success=4）、求助范围（`M2C_UpdateRaidHelp`）；`core/evidence.py` 中 `raid_join`/`raid_update`/`raid_start`/`raid_help_set` 已标 `verified=True`。`M2C_GetRaidReward` 在两次完整报酬页均未出现，`raid_reward` 仍未验证。
+
+后续即使补 OCR，也只在已经确认的页面里识别小区域动态文字/数字，不让全图 OCR 决定页面跳转或单独决定消耗性点击。
 
 游戏是 Unity WebGL，浏览器 DOM 里通常只有 iframe 和 `<canvas>`，拿不到 UGUI 按钮树。
 外部 APK 的 `dump.cs`、Addressables 和 UI 资源可以离线提供页面类、字段和按钮语义，

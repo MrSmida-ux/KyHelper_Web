@@ -40,6 +40,7 @@ steps:
     at:
     - 524
     - 915
+- protocol_mark: maze_skip
 - tap_img:
     target: rec_迷宫挑战_06
     timeout: 6
@@ -52,4 +53,9 @@ steps:
     at:
     - 1267
     - 1289
+- protocol_check:
+    mark: maze_skip
+    action: maze_skip
+    wait: 3.0
+    fail_fast: true
 - home

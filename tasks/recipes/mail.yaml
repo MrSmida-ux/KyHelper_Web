@@ -9,10 +9,14 @@ steps:
       region: [2444, 1018, 2500, 1074]     # 信件图标右上角角标的位置
       min: 0.08                             # 有角标约 25%，没有是 0%
       then:
+        - protocol_mark: mail_open
         - tap_img: icon_mail
         - wait_stable: 5
+        # 只读协议回执：M2C_LoadMail 的未领/未读计数，无回执自动走模板
+        - protocol_check: {mark: mail_open, action: mail_load, wait: 2}
         # 弹窗底部「全部领取」。它和下面确认弹窗里的同名按钮长得一样，
         # 所以确认那一步必须限定区域，否则会点回外面这个。
+        - protocol_mark: mail_claim
         - tap_img:
             target: btn_mail_claim
             timeout: 8
@@ -26,6 +30,7 @@ steps:
             target: btn_mail_reward_ok
             threshold: 0.92
             timeout: 10
+        - protocol_check: {mark: mail_claim, action: mail_claim, wait: 1.5}
         - wait_stable: 4
         # 左上角 × 关掉信件弹窗。万一这一步没成（比如游戏版本变了），
         # 下面的 home 还能靠点「首页」/返回键兜回来，不至于卡在弹窗里。

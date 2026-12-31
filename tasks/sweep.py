@@ -2,9 +2,11 @@
 
 这个网页版的调节条有四个坑，全是实测踩出来的：
 
-1. **热区偏上**：加号圆钮画在 (2206,869)，但点圆心/下缘一律没反应，只有
-   y≈825~865（圆的上半部）才认。原来点 (2186,848) 落在左上边缘，十次里只中
-   一两次 —— 于是「4 次扫荡」实际只扫 1 次，日志还报 4/4。
+1. **必须点实测圆心**：12-26 18:30 主线 16-3-3 详情页实跑，旧写死坐标加号
+   (2210,845)/(2226,850)/(2196,840) 三次全没中，日志误判「体力只够 1 次」；
+   同页模板实测加号圆心是 (2186,848)，CDP 点圆心一次就从「使用1个」变
+   「使用2个」。现在统一用 `dev.find` 返回的圆心，只在模板匹配失败时退回
+   修正后的兜底坐标。
 2. **连点会被吞**：同一个坐标连着点，第二次经常不认。要挪几个像素再点。
 3. **数字刷新滞后**：长按 2 秒期间数字还是旧值，下一次点击才刷出来。所以
    必须回读「使用N个」里的数字核对，固定 sleep 会误判成「点不动」。
@@ -26,13 +28,15 @@ from core.flows import is_connecting, wait_connecting
 REF_W = 2560
 
 # 调节条（基准 2560×1440）：RESET / − / [使用N个] / + / MAX
-# 坐标是**实测热区**，不是图标几何中心（见模块开头第 1 条）
-SWEEP_RESET_POINTS = ((1623, 852), (1623, 838), (1608, 850))
-SWEEP_PLUS_POINTS = ((2210, 845), (2226, 850), (2196, 840), (2232, 843))
-SWEEP_MINUS_POINTS = ((1755, 852), (1755, 838), (1740, 848), (1770, 845))
-SWEEP_USE_X, SWEEP_USE_Y = 1975, 828
-# 「使用N个」那串字（含数字）的位置，用来判断数量有没有真的变
-SWEEP_COUNT_BOX = (1840, 838, 280, 54)
+# 下面的常数只作模板暂时匹配失败时的兜底；正常路径一律用 dev.find 的**实测
+# 圆心**来点（12-26 18:30 实跑证明写死坐标会整体偏右：主线 16-3-3 详情页
+# 加号圆心是 2186，旧常量写成 2210/2226/2196，点三次一次都没中）。
+SWEEP_RESET_POINTS = ((1620, 847), (1620, 835), (1608, 850))
+SWEEP_PLUS_POINTS = ((2186, 848), (2190, 843), (2182, 852), (2188, 840))
+SWEEP_MINUS_POINTS = ((1715, 847), (1715, 836), (1707, 850), (1722, 844))
+SWEEP_USE_X, SWEEP_USE_Y = 1986, 873
+# 「使用N个」整条按钮区域（含数字），用来判断数量有没有真的变
+SWEEP_COUNT_BOX = (1790, 828, 390, 88)
 
 # 数字真变了的判定：这块 UI 是静止的，空转两帧差 0 个像素；
 # 数字每涨/减一次有 200~340 个像素跳变。60 是留足余量后的门槛。
@@ -44,7 +48,46 @@ def tap_xy(dev: Device, x: int, y: int) -> None:
     dev.tap(x, y)
 
 
+def _match_center(dev: Device, name: str, threshold: float = 0.80):
+    """模板实测圆心 → (x, y)。模板匹配用的是当前帧，坐标天然与 dev.tap 对齐。"""
+    if not dev.matcher.has(name):
+        return None
+    m = dev.find(name, threshold)
+    if m is None:
+        return None
+    return int(round(m.cx)), int(round(m.cy))
+
+
+def _around(center, fallbacks, offsets):
+    """围绕实测圆心生成几个落点；匹配不到时才退回旧兜底坐标。"""
+    if center is None:
+        return tuple(fallbacks)
+    cx, cy = center
+    return tuple((cx + dx, cy + dy) for dx, dy in offsets)
+
+
+def _button_points(dev: Device, name: str, fallbacks):
+    """优先用模板实测圆心；找不到时返回兜底坐标。
+
+    12-26 实跑教训：详情页会被缩放到 2560×1440 的游戏区，旧代码把加号/减号
+    的坐标按肉眼估计写死，整体偏右 40~70px，点半天数字都不动。
+    """
+    c = _match_center(dev, name)
+    if c is None:
+        return tuple(fallbacks)
+    return _around(c, fallbacks, ((0, 0), (4, 4), (-5, -3), (3, -5)))
+
+
 def use_point(dev: Device) -> tuple[int, int]:
+    """确认按钮（现在写「使用N个」）的中心：优先匹配，其次用加减号中点推算。"""
+    for name in ("btn_story_sweep_once", "btn_sweep_once"):
+        c = _match_center(dev, name, 0.80)
+        if c is not None:
+            return c
+    p = _match_center(dev, "btn_sweep_plus")
+    m = _match_center(dev, "btn_sweep_minus")
+    if p is not None and m is not None:
+        return (p[0] + m[0]) // 2, (p[1] + m[1]) // 2
     return SWEEP_USE_X, SWEEP_USE_Y
 
 
@@ -99,7 +142,7 @@ def _reset_by_button(dev: Device) -> bool:
     只看减号是不是灰的不够：体力只够 1 次时整条控件都可能变灰，那时数量
     可能还记着 2 —— 靠那个判据会误判成「已经在 1」，于是又扫了 2 次。
     """
-    for x, y in SWEEP_RESET_POINTS:
+    for x, y in _button_points(dev, "btn_sweep_reset", SWEEP_RESET_POINTS):
         dev.check_cancel()
         base = count_sig(dev)
         tap_xy(dev, x, y)
@@ -124,16 +167,17 @@ def _probe_minus_to_one(dev: Device) -> bool:
     数字没变只有两种可能：已经在 1（减号按不动），或者点被吞了 —— 所以换个
     落点再点一次，两次都不变才认定到 1。
     """
+    minus_pts = _button_points(dev, "btn_sweep_minus", SWEEP_MINUS_POINTS)
     for i in range(20):
         dev.check_cancel()
         base = count_sig(dev)
-        tap_xy(dev, *SWEEP_MINUS_POINTS[i % len(SWEEP_MINUS_POINTS)])
+        tap_xy(dev, *minus_pts[i % len(minus_pts)])
         changed, _ = wait_change(dev, base, 1.5)
         if changed:
             continue
         _nudge_away(dev)
         # 换两个落点再确认（点被吞时换位置通常就好了；不必把四个落点全试一遍）
-        for p in SWEEP_MINUS_POINTS[1:3]:
+        for p in minus_pts[1:3]:
             dev.check_cancel()
             base = count_sig(dev)
             tap_xy(dev, *p)
@@ -230,13 +274,15 @@ def set_count(dev: Device, count: int) -> int:
         dev.log.info(f"  + 号是灰的（匹配 {ps:.2f}），体力只够 1 次，按单次扫")
         return 1
 
+    plus_pts = _button_points(dev, "btn_sweep_plus", SWEEP_PLUS_POINTS)
+    minus_pts = _button_points(dev, "btn_sweep_minus", SWEEP_MINUS_POINTS)
     got = 1
     base = count_sig(dev)
     for _ in range(count - 1):
         stepped = False
         for attempt in range(3):
             dev.check_cancel()
-            x, y = SWEEP_PLUS_POINTS[attempt % len(SWEEP_PLUS_POINTS)]
+            x, y = plus_pts[attempt % len(plus_pts)]
             tap_xy(dev, x, y)
             ok, cur = wait_change(dev, base)
             if ok:
@@ -258,7 +304,7 @@ def set_count(dev: Device, count: int) -> int:
         trimmed = False
         for i in range(4):
             dev.check_cancel()
-            tap_xy(dev, *SWEEP_MINUS_POINTS[i % len(SWEEP_MINUS_POINTS)])
+            tap_xy(dev, *minus_pts[i % len(minus_pts)])
             ok, cur = wait_change(dev, base, 1.8)
             if ok:
                 base, got, trimmed = cur, got - 1, True

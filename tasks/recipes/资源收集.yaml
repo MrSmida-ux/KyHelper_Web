@@ -20,6 +20,7 @@ steps:
     target: rec_资源收集_04
     timeout: 10
 # —— 秘药收集 ——
+- protocol_mark: material_potion
 - tap_img:
     target: rec_资源收集_04
     timeout: 6
@@ -37,6 +38,10 @@ steps:
     at: [1506, 1068]
     safety: consume
     event: material_confirm_potion
+- protocol_check:
+    mark: material_potion
+    action: story_sweep
+    wait: 2.0
 - tap_img:
     target: rec_资源收集_06
     timeout: 5
@@ -55,6 +60,7 @@ steps:
 - wait:
     target: rec_资源收集_08
     timeout: 8
+- protocol_mark: material_coin
 - tap_img:
     target: rec_资源收集_08
     timeout: 6
@@ -69,6 +75,10 @@ steps:
     at: [1540, 1047]
     safety: consume
     event: material_confirm_coin
+- protocol_check:
+    mark: material_coin
+    action: story_sweep
+    wait: 2.0
 - tap_img:
     target: rec_资源收集_10
     timeout: 5

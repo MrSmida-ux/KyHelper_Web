@@ -126,7 +126,30 @@ class Recording:
         self.name = name or self.key
         self.steps: list[dict | str] = []
         self.created: list[str] = []
-        self._seq = 0
+        # 同 key 的旧模板可能还在（删任务会保留模板文件）；从已有最大编号继续，
+        # 绝不从 01 重新覆盖旧文件。
+        self._seq = self._max_existing_seq()
+
+    def _max_existing_seq(self) -> int:
+        best = 0
+        for ext in (".png", ".json"):
+            for p in self.tpl_dir.glob(f"rec_{self.key}_*{ext}"):
+                tail = p.stem.rsplit("_", 1)[-1]
+                if tail.isdigit():
+                    best = max(best, int(tail))
+        return best
+
+    def _seq_taken(self, seq: int) -> bool:
+        for ext in (".png", ".json"):
+            if (self.tpl_dir / f"rec_{self.key}_{seq:02d}{ext}").exists():
+                return True
+        return False
+
+    def _next_free_seq(self) -> int:
+        n = max(1, self._seq + 1)
+        while self._seq_taken(n):
+            n += 1
+        return n
 
     # ---------- 记录 ----------
     def add_tap(self, frame: np.ndarray, x: int, y: int) -> dict:
@@ -135,7 +158,7 @@ class Recording:
         if crop.box[2] == 0:
             return {"ok": False, "hint": crop.hint}
 
-        self._seq += 1
+        self._seq = self._next_free_seq()
         tname = f"rec_{self.key}_{self._seq:02d}"
         x1, y1, w, h = crop.box
         tpl = frame[y1:y1 + h, x1:x1 + w]
@@ -237,14 +260,23 @@ class Recording:
     def _rename_templates(self, new_key: str) -> None:
         """改了任务 key，模板文件也要跟着改名，否则步骤里的引用会断。"""
         mapping = {}
+        own = set(self.created)
         for old in list(self.created):
             suffix = old.split("_")[-1]          # 01 / 02 ...
             new = f"rec_{new_key}_{suffix}"
+            if new != old and new not in own:
+                for ext in (".png", ".json"):
+                    dst = self.tpl_dir / f"{new}{ext}"
+                    if dst.exists():
+                        raise ValueError(
+                            f"改名目标模板已存在：{dst.name}，不会覆盖旧模板")
+            mapping[old] = new
+        for old in list(self.created):
+            new = mapping[old]
             for ext in (".png", ".json"):
                 src = self.tpl_dir / f"{old}{ext}"
                 if src.exists():
                     src.rename(self.tpl_dir / f"{new}{ext}")
-            mapping[old] = new
         self.created = [mapping[c] for c in self.created]
         for st in self.steps:
             if isinstance(st, dict) and "tap_img" in st:

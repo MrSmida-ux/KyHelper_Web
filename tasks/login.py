@@ -16,8 +16,11 @@ from __future__ import annotations
 
 import time
 
+import numpy as np
+
 from core.device import Device, NotFound
 from core.flows import ensure_home, is_home
+from core.shadow import protocol_mark, protocol_wait
 
 # 标题页的 GAME START：文字本身有呼吸/发光动画，模板匹配得分会在 0.51~0.99 之间跳，
 # 没法当模板用，所以位置写死（基准 2560×1440），靠静态的 title_logout 判断"在不在标题页"。
@@ -31,8 +34,45 @@ BLANK = (1280, 150)
 CLOSES = ("btn_announce_close", "btn_login_close")
 NEXT = "btn_login_next"
 
+# 「活动登录奖励」GET 盖章页：没有 NEXT/关闭按钮，点哪儿都继续。
+# 模板取自 2026-12-26 07:13 实拍 logs\fails\071317_timeout_rec_task_23_04.png
+# （"活动登录奖励"标题字，该图 1.000，其它页面 ≤0.43）。
+# 12-26 的录制任务 task_23 就是卡在这一页（等不到第 4 步模板 → 结果未知），
+# 这种活动页每期样式/出现时机都可能变，所以用「认意图」的清弹窗循环而不是死记步骤。
+EVENT_LOGIN_TPL = "title_event_login"
+EVENT_LOGIN_TH = 0.86
+# 这种整屏弹窗没有按钮，试点几个「点哪里都不触发功能」的位置，直到画面变掉
+EVENT_CLICK_POINTS = ((1280, 150), (1280, 720), (1280, 1250))
+
 # 清弹窗阶段的兜底：连续这么多轮都没东西可点，就当这是个没有按钮的弹窗，点一下空白
 BLANK_AFTER = 8
+
+
+def event_login_up(dev: Device) -> bool:
+    """画面上是不是「活动登录奖励」GET 盖章页。"""
+    return bool(dev.matcher.has(EVENT_LOGIN_TPL)
+                and dev.exists(EVENT_LOGIN_TPL, EVENT_LOGIN_TH))
+
+
+def any_popup(dev: Device) -> bool:
+    """画面上是否有启动弹窗（带按钮的，或无按钮的活动登录奖励页）。"""
+    return bool(popup_button(dev) or event_login_up(dev))
+
+
+def _tap_until_changed(dev: Device, points=EVENT_CLICK_POINTS,
+                       wait: float = 1.4) -> bool:
+    """在「点哪都继续」的无按钮弹窗上试点几个位置，直到画面明显变化。"""
+    for x, y in points:
+        sig = Device._signature(dev.screen(True))
+        dev.tap(int(x), int(y))
+        deadline = time.time() + wait
+        while time.time() < deadline:
+            dev.check_cancel()
+            cur = Device._signature(dev.screen(True))
+            if float((np.abs(cur - sig) > 8.0).mean()) >= 0.08:
+                return True
+            time.sleep(0.25)
+    return False
 
 
 def on_title(dev: Device) -> bool:
@@ -57,12 +97,12 @@ def wait_first_screen(dev: Device, limit: float = 100) -> None:
     t0 = time.time()
     while time.time() - t0 < limit:
         dev.check_cancel()
-        if popup_button(dev):
+        if any_popup(dev):
             dev.log.info("  加载完成，开始清启动弹窗")
             return
         if is_home(dev):
             time.sleep(3.0)
-            if popup_button(dev):
+            if any_popup(dev):
                 dev.log.info("  加载完成，开始清启动弹窗")
                 return
             dev.log.info("  直接进到主页（今天可能没有新的登录奖励）")
@@ -78,7 +118,7 @@ def home_really(dev: Device, settle: float = 3.0) -> bool:
     t0 = time.time()
     while time.time() - t0 < settle:
         dev.check_cancel()
-        if popup_button(dev):
+        if any_popup(dev):
             return False
         time.sleep(0.6)
     return is_home(dev)
@@ -95,6 +135,16 @@ def clear_popups(dev: Device, limit: float = 240) -> int:
             return taps
         if on_title(dev):                       # 意外退回标题页，别在这儿死磕
             raise NotFound("清弹窗时退回了标题页")
+
+        if event_login_up(dev):
+            # 「活动登录奖励」GET 盖章页没有按钮：等盖章动画播完，点一下继续
+            dev.log.info("  活动登录奖励 GET 弹窗 → 等动画后点一下继续")
+            time.sleep(1.2)
+            if _tap_until_changed(dev):
+                taps += 1
+                idle = 0
+                time.sleep(0.7)
+                continue
 
         if dev.matcher.has(NEXT) and dev.tap_img(NEXT, timeout=1.0, threshold=0.86):
             taps += 1
@@ -118,6 +168,16 @@ def clear_popups(dev: Device, limit: float = 240) -> int:
     raise NotFound(f"清了 {limit:.0f}s 还没回到主页" + (f"（现场：{shot}）" if shot else ""))
 
 
+def _log_login_reply(dev: Device, mark) -> None:
+    """GAME START 之后等登录回执：CharacterLogin / CheckEvent / UpdateActivity。"""
+    rec, res = protocol_wait(mark, "login_enter", timeout=2.0)
+    if rec is None:
+        dev.log.info("  未收到登录协议回执，按模板清弹窗流程继续")
+        return
+    rb = res.get("readback") or {}
+    dev.log.info(f"  协议回执 {rec.get('type')} 已收到（登录回读：{rb}）")
+
+
 def job_login_bonus(dev: Device) -> None:
     """登录奖励领取：标题页点 GAME START，把启动弹窗一路清到主页。
 
@@ -125,9 +185,11 @@ def job_login_bonus(dev: Device) -> None:
     """
     if on_title(dev):
         dev.log.info("  在标题页，点 GAME START")
+        mark = protocol_mark()
         dev.tap(*GAME_START)
         wait_first_screen(dev)
-    elif popup_button(dev):
+        _log_login_reply(dev, mark)
+    elif any_popup(dev):
         dev.log.info("  界面上已经压着弹窗，直接清")
     elif is_home(dev) and home_really(dev):
         dev.log.info("  已经在游戏里（不是标题页），没有启动弹窗要清")
@@ -144,10 +206,12 @@ def job_login_bonus(dev: Device) -> None:
             dev.check_cancel()
             if on_title(dev):
                 dev.log.info("  等到了标题页，点 GAME START")
+                mark = protocol_mark()
                 dev.tap(*GAME_START)
                 wait_first_screen(dev)
+                _log_login_reply(dev, mark)
                 break
-            if popup_button(dev):
+            if any_popup(dev):
                 dev.log.info("  等到了启动弹窗，直接清")
                 break
             if is_home(dev) and home_really(dev):
@@ -170,4 +234,5 @@ def job_login_bonus(dev: Device) -> None:
 
 
 def login_needs() -> list[str]:
-    return ["title_logout", NEXT, *CLOSES, "btn_tokuten", "home_flag", "icon_rescue"]
+    return ["title_logout", NEXT, *CLOSES, EVENT_LOGIN_TPL,
+            "btn_tokuten", "home_flag", "icon_rescue"]

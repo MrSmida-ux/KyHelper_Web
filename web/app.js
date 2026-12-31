@@ -458,6 +458,24 @@ function buildOptions(li, t) {
       continue;
     }
 
+    // 勾选框：未勾选存 []，勾选存 ["1"]
+    if (o.type === 'checkbox') {
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.className = 'ocheck';
+      cb.checked = state.get(o.key).has('1');
+      if (o.hint) cb.title = o.hint;
+      cb.onchange = () => {
+        const set = state.get(o.key);
+        set.clear();
+        if (cb.checked) set.add('1');
+        save();
+      };
+      line.append(cb);
+      box.append(line);
+      continue;
+    }
+
     const allChip = document.createElement('button');
     allChip.type = 'button';
     allChip.className = 'ochip all';

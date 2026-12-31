@@ -211,6 +211,11 @@ def resolved_options(job: Job, stored: dict[str, dict[str, list[str]]]) -> dict[
             if saved[key] and str(saved[key][0]).strip():
                 out[key] = [str(saved[key][0]).strip()]
             continue
+        # 勾选框：默认 []（未勾选）；存 ["1"] 表示勾选
+        if opt.get("type") == "checkbox":
+            raw = saved[key][0] if saved[key] else ""
+            out[key] = ["1"] if str(raw).strip().lower() in ("1", "true", "on", "yes") else []
+            continue
         allowed = [str(c.get("v")) for c in (opt.get("choices") or [])]
         picked = [v for v in saved[key] if v in allowed]
         if picked:

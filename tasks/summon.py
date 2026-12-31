@@ -27,6 +27,7 @@ import time
 
 from core.device import Device, NotFound, Skipped
 from core.flows import ensure_home, is_connecting, wait_connecting
+from core.shadow import protocol_mark, protocol_wait
 
 REF_W = 2560
 
@@ -377,8 +378,23 @@ def job_free_summon(dev: Device) -> None:
         bx, by = _xy(dev, fb.cx + FREE_BTN_OFF[0], fb.cy + FREE_BTN_OFF[1])
         dev.log.info(f"  点免费抽 @({bx},{by})")
         dev.count_attempt(name="summon")
+        draw_mark = protocol_mark()
         dev.tap(bx, by, attempt_id=dev.attempt_id("free_summon", done + 1),
                 safety="consume", event="free_summon", target=BADGE_BTN)
+        rec, res = protocol_wait(draw_mark, "summon_free_draw", timeout=2.0)
+        if rec is not None:
+            ev = res.get("evidence") or {}
+            pname = ev.get("result_name") or "?"
+            if res.get("success") is False:
+                dev.count_stop(f"协议回执 {rec.get('type')}={pname}", "summon")
+                dev.log.warning(f"  协议回执 {rec.get('type')}={pname}，本卡池未抽，跳过")
+                continue
+            if res.get("success") is True:
+                dev.log.info(f"  协议回执 {rec.get('type')}=Success，确认免费抽已受理")
+            else:
+                dev.log.info(f"  协议回执 {rec.get('type')} 已收到，按模板等待结果页")
+        else:
+            dev.log.info("  未收到召唤协议回执，按模板等待结果页")
         if not _pull(dev):
             # 免费按钮已经发出，不能把“没等到关闭”当成没抽并继续下一个卡池。
             dev.count_unknown(name="summon")

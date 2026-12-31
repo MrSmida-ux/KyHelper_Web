@@ -1,20 +1,29 @@
 key: 领取pass奖励
 name: 领取PASS奖励
-desc: GUI 录制 · 3 步 + 关礼物弹窗
+desc: 主页季節PASS 红点 → 协议回执门控点礼物图标 → 关礼物弹窗；无红点跳过
 steps:
 - home
-- tap_img:
-    target: rec_领取pass奖励_01
-    timeout: 6
-    at:
-    - 174
-    - 711
-- tap_img:
-    target: rec_领取pass奖励_02
-    timeout: 6
-    at:
-    - 1301
-    - 1297
-# 领完奖的「礼物 / 已领取下列物品」是模态框，没点掉会盖住主页锚点，
-# 后面按返回全被它吃掉（2026-12-04 就卡在这）。有的批次会连弹两层。
-- gift_ok
+# 刚回主页时左侧面板还有进场动画/输入锁，立刻点容易被游戏吞掉（12-29 10:49 现场）。
+- sleep: 1.2
+# 季節PASS 横幅右上角红「!」角标区域（2560x1440）：领前约 5%~7% 红像素，领后 0%。
+- if_red:
+    region: [380, 380, 420, 420]
+    min: 0.025
+    then:
+      # 点击前自动记协议游标；点击后等 M2C_GetAllQuestReward 回执。
+      # 被吞（无回执且图标仍在）会安全重点一次；协议关闭时退回旧 rec_02 模板路径。
+      - tap_img:
+          target: rec_领取pass奖励_01
+          timeout: 6
+          at: [174, 711]
+          protocol_action: pass_claim
+          protocol_wait: 2.5
+          protocol_retries: 1
+          fallback_confirm: rec_领取pass奖励_02
+          fallback_timeout: 6
+      # 领完弹出「礼物 / 已领取下列物品」模态框；没弹窗时 gift_ok 会自动返回。
+      - gift_ok:
+          wait: 3.0
+          rounds: 3
+    else:
+      - skip: 季節PASS 没有红点，今天已领取或暂不可领

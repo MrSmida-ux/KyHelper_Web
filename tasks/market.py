@@ -18,6 +18,7 @@ import time
 
 from core.device import Device, NotFound, Skipped
 from core.flows import ensure_home
+from core.shadow import protocol_mark, protocol_wait
 
 REF_W = 2560
 FREE_THRESHOLD = 0.85
@@ -167,10 +168,29 @@ def _cancel_purchase(dev: Device) -> bool:
 def claim_free(dev: Device) -> None:
     """点免费礼物，把「礼物 / 已领取下列物品」弹窗确认掉。"""
     dev.count_attempt(name="claim")
+    mark = protocol_mark()
     if not dev.tap_img("btn_free_gift", timeout=6, threshold=FREE_THRESHOLD,
                        attempt_id=dev.attempt_id("market_free", "once"),
                        safety="consume", event="market_free_gift"):
         raise NotFound("期间限定里没找到 [免费] 礼物")
+    # 请求-响应主判据：C2M_BuyFreeIap → M2C_BuyFreeIap.resultData.result
+    rec, res = protocol_wait(mark, "market_free_gift", timeout=2.0)
+    if rec is not None:
+        ev = res.get("evidence") or {}
+        pname = ev.get("result_name") or "?"
+        if res.get("success") is False:
+            _cancel_purchase(dev)
+            dev.count_stop(f"协议回执 {rec.get('type')}={pname}", "claim")
+            if pname in ("Repeat", "LimitNum", "NotFreeIap", "StartTimeNotPass",
+                         "EndTimeNotPass", "GroupLimit"):
+                raise Skipped(f"市场免费礼物协议回执={pname}（今日已领/未开放）")
+            raise NotFound(f"市场免费礼物协议回执={pname}，未领取")
+        if res.get("success") is True:
+            dev.log.info(f"  协议回执 {rec.get('type')}=Success，确认免费礼物已受理")
+        else:
+            dev.log.info(f"  协议回执 {rec.get('type')} 已收到（{pname}），按模板确认弹窗")
+    else:
+        dev.log.info("  未收到 M2C_BuyFreeIap 协议回执，按模板确认礼物弹窗")
 
     for i in range(10):
         dev.check_cancel()

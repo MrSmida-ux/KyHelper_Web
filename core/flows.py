@@ -59,6 +59,10 @@ def _known_overlay(dev: Device) -> str:
         ("gift", GIFT_TITLE, GIFT_TITLE_TH),
         ("result", "result_title", 0.88),
         ("result", "yice_result_title", 0.88),
+        # 「挑战结果」模态（救援战/部分战斗结算）：2026-12-26 07:23:46 实拍
+        # logs\fails\072346_home_fail.png 上 title_result=0.995，其它页面 ≤0.50；
+        # 之前不在浮层表里 → ensure_home 只按返回键点不掉它 → 救援战直接失败。
+        ("result", "title_result", 0.88),
         ("battle_end", BATTLE_END_TITLE, BATTLE_END_THRESHOLD),
         ("reward", "title_reward", 0.88),
         ("summon_result", "title_summon_result", 0.88),
@@ -206,7 +210,7 @@ BATTLE_QUIET_HOLD = 6.0
 # 结算页会把返回键吃掉：不点[关闭]，连按返回也回不到主页 → 后续任务连锁失败。
 # 只有“标题”能证明当前是结算页。关闭按钮是通用橙/米色样式，曾在派遣加速
 # 确认框的取消按钮上达到 0.879；把它当页面证据会导致盲点和重复点击。
-RESULT_TITLE_SIGNALS = ("result_title", "yice_result_title")
+RESULT_TITLE_SIGNALS = ("result_title", "yice_result_title", "title_result")
 RESULT_SIGNALS = RESULT_TITLE_SIGNALS
 RESULT_CLOSE_THRESHOLD = 0.86
 

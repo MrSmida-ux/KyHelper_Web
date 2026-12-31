@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT))
 
 from core import Cancelled, NotFound, bootstrap, paths  # noqa: E402
 from core.log import save_shot, setup  # noqa: E402
+from core.shadow import mode_from_config as shadow_mode_from_config, shadow_session  # noqa: E402
 from tasks import load_jobs, run_jobs  # noqa: E402
 from tasks.registry import load_options, resolved_options  # noqa: E402
 
@@ -165,7 +166,8 @@ def cmd_run(keys: list[str], dry: bool) -> int:
     opts = load_options(ROOT)
     opts_map = {j.key: resolved_options(j, opts) for j in want if j.options}
     print(BOOT)
-    ok, fail = run_jobs(dev, want, opts_map=opts_map)
+    with shadow_session(ROOT, mode=shadow_mode_from_config(cfg), log=log, tag="cli"):
+        ok, fail = run_jobs(dev, want, opts_map=opts_map)
     print(f"\n成功 {ok} / 失败 {fail}")
     cap.stop()
     return 0 if fail == 0 else 1
